@@ -1,0 +1,945 @@
+using System.Security.Cryptography;
+using System.Text;
+using DgkEsd.Api.Data;
+using DgkEsd.Api.DTOs;
+using DgkEsd.Api.Models;
+using Microsoft.EntityFrameworkCore;
+
+namespace DgkEsd.Api.Services;
+
+public class DocumentService : IDocumentService
+{
+    private readonly AppDbContext _db;
+    private readonly INotificationService _notificationService;
+    private readonly ILogger<DocumentService> _logger;
+
+    public DocumentService(
+        AppDbContext db,
+        INotificationService notificationService,
+        ILogger<DocumentService> logger)
+    {
+        _db = db;
+        _notificationService = notificationService;
+        _logger = logger;
+    }
+
+    public async Task<DocumentMetadataDto> GetMetadataAsync(CancellationToken cancellationToken = default)
+    {
+        var departments = await _db.Departments
+            .AsNoTracking()
+            .Where(d => d.IsActive)
+            .OrderBy(d => d.Id)
+            .Select(d => new DepartmentDto
+            {
+                Id = d.Id,
+                Code = d.Code,
+                Name = d.Name,
+                Description = d.Description,
+                UserCount = d.Users.Count
+            })
+            .ToListAsync(cancellationToken);
+
+        var users = await _db.Users
+            .AsNoTracking()
+            .Where(u => u.IsActive)
+            .Include(u => u.Role)
+            .Include(u => u.Department)
+            .OrderBy(u => u.FirstName)
+            .ThenBy(u => u.LastName)
+            .Select(u => new UserOptionDto
+            {
+                Id = u.Id,
+                FullName = string.IsNullOrWhiteSpace(u.FatherName)
+                    ? $"{u.FirstName} {u.LastName}"
+                    : $"{u.FirstName} {u.LastName} {u.FatherName}",
+                Email = u.Email,
+                Role = u.Role.Name,
+                DepartmentCode = u.Department.Code
+            })
+            .ToListAsync(cancellationToken);
+
+        return new DocumentMetadataDto
+        {
+            DocumentTypes = DocumentConstants.DocumentTypes,
+            Directions = DocumentConstants.Directions,
+            Statuses = DocumentConstants.Statuses,
+            Priorities = DocumentConstants.Priorities,
+            NomenclatureCodes = DocumentConstants.NomenclatureCatalog
+                .Select(n => new NomenclatureOptionDto { Code = n.Code, Name = n.Name })
+                .ToList(),
+            Departments = departments,
+            Users = users
+        };
+    }
+
+    public async Task<PagedResultDto<DocumentListItemDto>> GetPagedAsync(
+        DocumentFilterQuery filter,
+        CancellationToken cancellationToken = default)
+    {
+        var page = Math.Max(1, filter.Page);
+        var pageSize = Math.Clamp(filter.PageSize, 1, 100);
+
+        var query = _db.Documents
+            .AsNoTracking()
+            .Include(d => d.SenderDepartment)
+            .Include(d => d.ReceiverDepartment)
+            .Include(d => d.CreatedByUser)
+            .Include(d => d.AssignedToUser)
+            .AsQueryable();
+
+        if (!string.IsNullOrWhiteSpace(filter.RegistrationNumber))
+        {
+            var reg = filter.RegistrationNumber.Trim().ToLower();
+            query = query.Where(d => d.RegistrationNumber.ToLower().Contains(reg));
+        }
+
+        if (filter.DateFrom.HasValue)
+        {
+            var fromDate = filter.DateFrom.Value.Date;
+            query = query.Where(d => d.RegistrationDate >= fromDate);
+        }
+
+        if (filter.DateTo.HasValue)
+        {
+            var toDateExclusive = filter.DateTo.Value.Date.AddDays(1);
+            query = query.Where(d => d.RegistrationDate < toDateExclusive);
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.DocumentType))
+        {
+            var docType = filter.DocumentType.Trim();
+            query = query.Where(d => d.DocumentType == docType);
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.Direction))
+        {
+            var dir = filter.Direction.Trim();
+            query = query.Where(d => d.Direction == dir);
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.Status))
+        {
+            var status = filter.Status.Trim();
+            query = query.Where(d => d.Status == status);
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.Priority))
+        {
+            var priority = filter.Priority.Trim();
+            query = query.Where(d => d.Priority == priority);
+        }
+
+        if (filter.AuthorId.HasValue && filter.AuthorId.Value > 0)
+        {
+            query = query.Where(d => d.CreatedByUserId == filter.AuthorId.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.AuthorSearch))
+        {
+            var authorTerm = filter.AuthorSearch.Trim().ToLower();
+            query = query.Where(d =>
+                d.CreatedByUser.FirstName.ToLower().Contains(authorTerm) ||
+                d.CreatedByUser.LastName.ToLower().Contains(authorTerm) ||
+                (d.CreatedByUser.FatherName != null && d.CreatedByUser.FatherName.ToLower().Contains(authorTerm)) ||
+                d.CreatedByUser.Email.ToLower().Contains(authorTerm));
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.Category))
+        {
+            var cat = filter.Category.Trim().ToLower();
+            query = query.Where(d => d.Category != null && d.Category.ToLower().Contains(cat));
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.NomenclatureCode))
+        {
+            var nom = filter.NomenclatureCode.Trim().ToLower();
+            query = query.Where(d => d.NomenclatureCode != null && d.NomenclatureCode.ToLower().Contains(nom));
+        }
+
+        if (!string.IsNullOrWhiteSpace(filter.Search))
+        {
+            var keyword = filter.Search.Trim().ToLower();
+            query = query.Where(d =>
+                d.RegistrationNumber.ToLower().Contains(keyword) ||
+                d.Title.ToLower().Contains(keyword) ||
+                d.Content.ToLower().Contains(keyword) ||
+                (d.Description != null && d.Description.ToLower().Contains(keyword)) ||
+                (d.Category != null && d.Category.ToLower().Contains(keyword)) ||
+                (d.NomenclatureCode != null && d.NomenclatureCode.ToLower().Contains(keyword)) ||
+                (d.ExternalSender != null && d.ExternalSender.ToLower().Contains(keyword)) ||
+                (d.ExternalReceiver != null && d.ExternalReceiver.ToLower().Contains(keyword)));
+        }
+
+        var totalCount = await query.CountAsync(cancellationToken);
+
+        var entities = await query
+            .OrderByDescending(d => d.RegistrationDate)
+            .ThenByDescending(d => d.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync(cancellationToken);
+
+        return new PagedResultDto<DocumentListItemDto>
+        {
+            Items = entities.Select(MapToListItem).ToList(),
+            TotalCount = totalCount,
+            Page = page,
+            PageSize = pageSize
+        };
+    }
+
+    public async Task<ServiceResult<DocumentDetailDto>> GetByIdAsync(
+        int id,
+        int currentUserId,
+        string? ipAddress,
+        bool recordView = true,
+        CancellationToken cancellationToken = default)
+    {
+        var exists = await _db.Documents
+            .AsNoTracking()
+            .Where(d => d.Id == id)
+            .Select(d => new { d.Id, d.CurrentVersion, d.Status, d.RegistrationNumber })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (exists is null)
+        {
+            return new ServiceResult<DocumentDetailDto>(
+                IsSuccess: false,
+                StatusCode: StatusCodes.Status404NotFound,
+                ErrorMessage: "Sənəd tapılmadı."
+            );
+        }
+
+        if (recordView)
+        {
+            _db.AuditLogs.Add(new AuditLog
+            {
+                DocumentId = exists.Id,
+                UserId = currentUserId,
+                Action = DocumentConstants.AuditActions.Viewed,
+                ActionDisplayName = DocumentConstants.AuditActions.GetDisplayName(DocumentConstants.AuditActions.Viewed),
+                VersionNumber = exists.CurrentVersion,
+                NewStatus = exists.Status,
+                Details = $"Sənədə baxıldı ({exists.RegistrationNumber}, v{exists.CurrentVersion}).",
+                IpAddress = ipAddress,
+                CreatedAt = DateTime.UtcNow
+            });
+
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+
+        var detail = await LoadDocumentDetailAsync(id, cancellationToken);
+        return new ServiceResult<DocumentDetailDto>(true, StatusCodes.Status200OK, detail);
+    }
+
+    public async Task<ServiceResult<DocumentDetailDto>> CreateAsync(
+        CreateDocumentRequest request,
+        int currentUserId,
+        string? ipAddress,
+        CancellationToken cancellationToken = default)
+    {
+        var validationError = await ValidateCatalogAndRelationsAsync(
+            request.DocumentType,
+            request.Direction,
+            request.Status,
+            request.Priority,
+            request.SenderDepartmentId,
+            request.ReceiverDepartmentId,
+            request.AssignedToUserId,
+            cancellationToken);
+
+        if (validationError is not null)
+        {
+            return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status400BadRequest, ErrorMessage: validationError);
+        }
+
+        var regDate = request.RegistrationDate?.ToUniversalTime() ?? DateTime.UtcNow;
+        var now = DateTime.UtcNow;
+
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            var (regNumber, barcodeValue) = await GenerateRegistrationIdentifiersAsync(regDate.Year, cancellationToken);
+            var qrCodeValue = BuildQrCodePayload(regNumber, regDate, request.DocumentType, request.Direction, request.Status, 1);
+
+            var document = new Document
+            {
+                RegistrationNumber = regNumber,
+                RegistrationDate = regDate,
+                Title = request.Title.Trim(),
+                Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim(),
+                Content = request.Content.Trim(),
+                DocumentType = request.DocumentType.Trim(),
+                Direction = request.Direction.Trim(),
+                Category = string.IsNullOrWhiteSpace(request.Category) ? null : request.Category.Trim(),
+                NomenclatureCode = string.IsNullOrWhiteSpace(request.NomenclatureCode) ? null : request.NomenclatureCode.Trim(),
+                Status = string.IsNullOrWhiteSpace(request.Status) ? "Qaralama" : request.Status.Trim(),
+                Priority = string.IsNullOrWhiteSpace(request.Priority) ? "Adi" : request.Priority.Trim(),
+                SenderDepartmentId = request.SenderDepartmentId,
+                ReceiverDepartmentId = request.ReceiverDepartmentId,
+                ExternalSender = string.IsNullOrWhiteSpace(request.ExternalSender) ? null : request.ExternalSender.Trim(),
+                ExternalReceiver = string.IsNullOrWhiteSpace(request.ExternalReceiver) ? null : request.ExternalReceiver.Trim(),
+                BarcodeValue = barcodeValue,
+                QrCodeValue = qrCodeValue,
+                CurrentVersion = 1,
+                CreatedByUserId = currentUserId,
+                AssignedToUserId = request.AssignedToUserId,
+                DueDate = request.DueDate?.ToUniversalTime(),
+                SecurityRestricted = request.SecurityRestricted || string.Equals(request.Priority, "Məxfi", StringComparison.OrdinalIgnoreCase),
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+
+            document.Versions.Add(new DocumentVersion
+            {
+                VersionNumber = 1,
+                Title = document.Title,
+                Content = document.Content,
+                DocumentType = document.DocumentType,
+                Direction = document.Direction,
+                Category = document.Category,
+                NomenclatureCode = document.NomenclatureCode,
+                Status = document.Status,
+                Priority = document.Priority,
+                ChangeNote = "İlkin sənəd qeydiyyatı",
+                CreatedByUserId = currentUserId,
+                CreatedAt = now
+            });
+
+            document.AuditLogs.Add(new AuditLog
+            {
+                UserId = currentUserId,
+                Action = DocumentConstants.AuditActions.Created,
+                ActionDisplayName = DocumentConstants.AuditActions.GetDisplayName(DocumentConstants.AuditActions.Created),
+                VersionNumber = 1,
+                NewStatus = document.Status,
+                Details = $"Yeni sənəd yaradıldı və qeydiyyata alındı: {document.RegistrationNumber} ({document.DocumentType} / {document.Direction}).",
+                IpAddress = ipAddress,
+                CreatedAt = now
+            });
+
+            _db.Documents.Add(document);
+
+            try
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+
+                if (document.AssignedToUserId.HasValue && document.AssignedToUserId.Value != currentUserId)
+                {
+                    await _notificationService.NotifyUserAsync(
+                        userId: document.AssignedToUserId.Value,
+                        title: $"Yeni sənəd təyin edildi: {document.RegistrationNumber}",
+                        message: $"\"{document.Title}\" ({document.DocumentType} / {document.Direction}) sənədi sizə yönləndirildi.",
+                        type: "Document",
+                        documentId: document.Id,
+                        actionUrl: $"/documents/{document.Id}",
+                        cancellationToken: cancellationToken);
+                }
+
+                var detail = await LoadDocumentDetailAsync(document.Id, cancellationToken);
+                return new ServiceResult<DocumentDetailDto>(true, StatusCodes.Status201Created, detail);
+            }
+            catch (DbUpdateException ex) when (attempt < 2)
+            {
+                _logger.LogWarning(ex, "Registration number collision on attempt {Attempt}, retrying...", attempt + 1);
+                _db.Entry(document).State = EntityState.Detached;
+                foreach (var v in document.Versions) _db.Entry(v).State = EntityState.Detached;
+                foreach (var a in document.AuditLogs) _db.Entry(a).State = EntityState.Detached;
+            }
+        }
+
+        return new ServiceResult<DocumentDetailDto>(
+            IsSuccess: false,
+            StatusCode: StatusCodes.Status409Conflict,
+            ErrorMessage: "Unikal qeydiyyat nömrəsi generasiyası zamanı konflikt baş verdi. Zəhmət olmasa yenidən cəhd edin."
+        );
+    }
+
+    public async Task<ServiceResult<DocumentDetailDto>> UpdateAsync(
+        int id,
+        UpdateDocumentRequest request,
+        int currentUserId,
+        string? ipAddress,
+        CancellationToken cancellationToken = default)
+    {
+        var document = await _db.Documents.FirstOrDefaultAsync(d => d.Id == id, cancellationToken);
+        if (document is null)
+        {
+            return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status404NotFound, ErrorMessage: "Sənəd tapılmadı.");
+        }
+
+        var validationError = await ValidateCatalogAndRelationsAsync(
+            request.DocumentType,
+            request.Direction,
+            request.Status,
+            request.Priority,
+            request.SenderDepartmentId,
+            request.ReceiverDepartmentId,
+            request.AssignedToUserId,
+            cancellationToken);
+
+        if (validationError is not null)
+        {
+            return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status400BadRequest, ErrorMessage: validationError);
+        }
+
+        var oldStatus = document.Status;
+        var changedFields = new List<string>();
+
+        var newTitle = request.Title.Trim();
+        var newContent = request.Content.Trim();
+        var newType = request.DocumentType.Trim();
+        var newDirection = request.Direction.Trim();
+        var newStatus = request.Status.Trim();
+        var newPriority = string.IsNullOrWhiteSpace(request.Priority) ? document.Priority : request.Priority.Trim();
+        var newCategory = string.IsNullOrWhiteSpace(request.Category) ? null : request.Category.Trim();
+        var newNomenclature = string.IsNullOrWhiteSpace(request.NomenclatureCode) ? null : request.NomenclatureCode.Trim();
+
+        if (document.Title != newTitle) changedFields.Add("Başlıq");
+        if (document.Content != newContent) changedFields.Add("Məzmun");
+        if (document.DocumentType != newType) changedFields.Add("Növ");
+        if (document.Direction != newDirection) changedFields.Add("İstiqamət");
+        if (document.Status != newStatus) changedFields.Add($"Status ({oldStatus} → {newStatus})");
+        if (document.Priority != newPriority) changedFields.Add("Vaciblik");
+        if (document.Category != newCategory) changedFields.Add("Kateqoriya");
+        if (document.NomenclatureCode != newNomenclature) changedFields.Add("Nomenklatura kodu");
+        if (document.SenderDepartmentId != request.SenderDepartmentId) changedFields.Add("Göndərən bölmə");
+        if (document.ReceiverDepartmentId != request.ReceiverDepartmentId) changedFields.Add("Alan bölmə");
+
+        var now = DateTime.UtcNow;
+        var nextVersion = document.CurrentVersion + 1;
+
+        document.Title = newTitle;
+        document.Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
+        document.Content = newContent;
+        document.DocumentType = newType;
+        document.Direction = newDirection;
+        document.Category = newCategory;
+        document.NomenclatureCode = newNomenclature;
+        document.Status = newStatus;
+        document.Priority = newPriority;
+        document.SenderDepartmentId = request.SenderDepartmentId;
+        document.ReceiverDepartmentId = request.ReceiverDepartmentId;
+        document.ExternalSender = string.IsNullOrWhiteSpace(request.ExternalSender) ? null : request.ExternalSender.Trim();
+        document.ExternalReceiver = string.IsNullOrWhiteSpace(request.ExternalReceiver) ? null : request.ExternalReceiver.Trim();
+        document.AssignedToUserId = request.AssignedToUserId;
+        document.DueDate = request.DueDate?.ToUniversalTime();
+        document.SecurityRestricted = request.SecurityRestricted || string.Equals(newPriority, "Məxfi", StringComparison.OrdinalIgnoreCase);
+        if (request.RegistrationDate.HasValue)
+        {
+            document.RegistrationDate = request.RegistrationDate.Value.ToUniversalTime();
+        }
+        document.CurrentVersion = nextVersion;
+        document.QrCodeValue = BuildQrCodePayload(
+            document.RegistrationNumber,
+            document.RegistrationDate,
+            document.DocumentType,
+            document.Direction,
+            document.Status,
+            nextVersion);
+        document.UpdatedAt = now;
+
+        var changeSummary = string.IsNullOrWhiteSpace(request.ChangeNote)
+            ? (changedFields.Count > 0 ? $"Yenilənən sahələr: {string.Join(", ", changedFields)}" : "Sənəd redaktə edildi")
+            : request.ChangeNote.Trim();
+
+        _db.DocumentVersions.Add(new DocumentVersion
+        {
+            DocumentId = document.Id,
+            VersionNumber = nextVersion,
+            Title = document.Title,
+            Content = document.Content,
+            DocumentType = document.DocumentType,
+            Direction = document.Direction,
+            Category = document.Category,
+            NomenclatureCode = document.NomenclatureCode,
+            Status = document.Status,
+            Priority = document.Priority,
+            ChangeNote = changeSummary,
+            CreatedByUserId = currentUserId,
+            CreatedAt = now
+        });
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            DocumentId = document.Id,
+            UserId = currentUserId,
+            Action = DocumentConstants.AuditActions.Updated,
+            ActionDisplayName = DocumentConstants.AuditActions.GetDisplayName(DocumentConstants.AuditActions.Updated),
+            VersionNumber = nextVersion,
+            OldStatus = oldStatus,
+            NewStatus = document.Status,
+            Details = $"{changeSummary} (v{nextVersion})",
+            IpAddress = ipAddress,
+            CreatedAt = now
+        });
+
+        if (!string.Equals(oldStatus, document.Status, StringComparison.Ordinal))
+        {
+            _db.AuditLogs.Add(new AuditLog
+            {
+                DocumentId = document.Id,
+                UserId = currentUserId,
+                Action = DocumentConstants.AuditActions.StatusChanged,
+                ActionDisplayName = DocumentConstants.AuditActions.GetDisplayName(DocumentConstants.AuditActions.StatusChanged),
+                VersionNumber = nextVersion,
+                OldStatus = oldStatus,
+                NewStatus = document.Status,
+                Details = $"Status dəyişdirildi: {oldStatus} → {document.Status}.",
+                IpAddress = ipAddress,
+                CreatedAt = now.AddMilliseconds(10)
+            });
+        }
+
+        await _db.SaveChangesAsync(cancellationToken);
+
+        var detail = await LoadDocumentDetailAsync(document.Id, cancellationToken);
+        return new ServiceResult<DocumentDetailDto>(true, StatusCodes.Status200OK, detail);
+    }
+
+    public async Task<ServiceResult<DocumentDetailDto>> UpdateStatusAsync(
+        int id,
+        UpdateDocumentStatusRequest request,
+        int currentUserId,
+        string? ipAddress,
+        CancellationToken cancellationToken = default)
+    {
+        var newStatus = request.Status.Trim();
+        if (!DocumentConstants.Statuses.Contains(newStatus))
+        {
+            return new ServiceResult<DocumentDetailDto>(
+                false,
+                StatusCodes.Status400BadRequest,
+                ErrorMessage: $"Yanlış status dəyəri. İcazə verilən statuslar: {string.Join(", ", DocumentConstants.Statuses)}."
+            );
+        }
+
+        var document = await _db.Documents.FirstOrDefaultAsync(d => d.Id == id, cancellationToken);
+        if (document is null)
+        {
+            return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status404NotFound, ErrorMessage: "Sənəd tapılmadı.");
+        }
+
+        var oldStatus = document.Status;
+        if (string.Equals(oldStatus, newStatus, StringComparison.Ordinal))
+        {
+            var unchanged = await LoadDocumentDetailAsync(document.Id, cancellationToken);
+            return new ServiceResult<DocumentDetailDto>(true, StatusCodes.Status200OK, unchanged);
+        }
+
+        var now = DateTime.UtcNow;
+        var nextVersion = document.CurrentVersion + 1;
+
+        document.Status = newStatus;
+        document.CurrentVersion = nextVersion;
+        document.QrCodeValue = BuildQrCodePayload(
+            document.RegistrationNumber,
+            document.RegistrationDate,
+            document.DocumentType,
+            document.Direction,
+            document.Status,
+            nextVersion);
+        document.UpdatedAt = now;
+
+        var note = string.IsNullOrWhiteSpace(request.ChangeNote)
+            ? $"Status dəyişikliyi: {oldStatus} → {newStatus}"
+            : request.ChangeNote.Trim();
+
+        _db.DocumentVersions.Add(new DocumentVersion
+        {
+            DocumentId = document.Id,
+            VersionNumber = nextVersion,
+            Title = document.Title,
+            Content = document.Content,
+            DocumentType = document.DocumentType,
+            Direction = document.Direction,
+            Category = document.Category,
+            NomenclatureCode = document.NomenclatureCode,
+            Status = document.Status,
+            Priority = document.Priority,
+            ChangeNote = note,
+            CreatedByUserId = currentUserId,
+            CreatedAt = now
+        });
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            DocumentId = document.Id,
+            UserId = currentUserId,
+            Action = DocumentConstants.AuditActions.StatusChanged,
+            ActionDisplayName = DocumentConstants.AuditActions.GetDisplayName(DocumentConstants.AuditActions.StatusChanged),
+            VersionNumber = nextVersion,
+            OldStatus = oldStatus,
+            NewStatus = newStatus,
+            Details = note,
+            IpAddress = ipAddress,
+            CreatedAt = now
+        });
+
+        await _db.SaveChangesAsync(cancellationToken);
+
+        var detail = await LoadDocumentDetailAsync(document.Id, cancellationToken);
+        return new ServiceResult<DocumentDetailDto>(true, StatusCodes.Status200OK, detail);
+    }
+
+    public async Task<ServiceResult<bool>> DeleteAsync(
+        int id,
+        int currentUserId,
+        CancellationToken cancellationToken = default)
+    {
+        var document = await _db.Documents.FirstOrDefaultAsync(d => d.Id == id, cancellationToken);
+        if (document is null)
+        {
+            return new ServiceResult<bool>(false, StatusCodes.Status404NotFound, ErrorMessage: "Sənəd tapılmadı.");
+        }
+
+        _db.Documents.Remove(document);
+        await _db.SaveChangesAsync(cancellationToken);
+        _logger.LogInformation("Document {RegNumber} deleted by user {UserId}.", document.RegistrationNumber, currentUserId);
+        return new ServiceResult<bool>(true, StatusCodes.Status200OK, true);
+    }
+
+    public async Task<ServiceResult<IReadOnlyList<DocumentVersionDto>>> GetVersionsAsync(
+        int documentId,
+        CancellationToken cancellationToken = default)
+    {
+        var exists = await _db.Documents.AnyAsync(d => d.Id == documentId, cancellationToken);
+        if (!exists)
+        {
+            return new ServiceResult<IReadOnlyList<DocumentVersionDto>>(false, StatusCodes.Status404NotFound, ErrorMessage: "Sənəd tapılmadı.");
+        }
+
+        var versions = await _db.DocumentVersions
+            .AsNoTracking()
+            .Include(v => v.CreatedByUser)
+            .Where(v => v.DocumentId == documentId)
+            .OrderByDescending(v => v.VersionNumber)
+            .ToListAsync(cancellationToken);
+
+        return new ServiceResult<IReadOnlyList<DocumentVersionDto>>(
+            true,
+            StatusCodes.Status200OK,
+            versions.Select(MapToVersionDto).ToList()
+        );
+    }
+
+    public async Task<ServiceResult<IReadOnlyList<AuditLogDto>>> GetDocumentAuditLogsAsync(
+        int documentId,
+        CancellationToken cancellationToken = default)
+    {
+        var exists = await _db.Documents.AnyAsync(d => d.Id == documentId, cancellationToken);
+        if (!exists)
+        {
+            return new ServiceResult<IReadOnlyList<AuditLogDto>>(false, StatusCodes.Status404NotFound, ErrorMessage: "Sənəd tapılmadı.");
+        }
+
+        var logs = await _db.AuditLogs
+            .AsNoTracking()
+            .Include(a => a.User).ThenInclude(u => u.Role)
+            .Include(a => a.Document)
+            .Where(a => a.DocumentId == documentId)
+            .OrderByDescending(a => a.CreatedAt)
+            .ThenByDescending(a => a.Id)
+            .ToListAsync(cancellationToken);
+
+        return new ServiceResult<IReadOnlyList<AuditLogDto>>(
+            true,
+            StatusCodes.Status200OK,
+            logs.Select(MapToAuditDto).ToList()
+        );
+    }
+
+    public async Task<PagedResultDto<AuditLogDto>> GetAuditLogsAsync(
+        int? documentId,
+        int? userId,
+        string? action,
+        string? search,
+        int page = 1,
+        int pageSize = 20,
+        CancellationToken cancellationToken = default)
+    {
+        page = Math.Max(1, page);
+        pageSize = Math.Clamp(pageSize, 1, 100);
+
+        var query = _db.AuditLogs
+            .AsNoTracking()
+            .Include(a => a.User).ThenInclude(u => u.Role)
+            .Include(a => a.Document)
+            .AsQueryable();
+
+        if (documentId.HasValue)
+        {
+            query = query.Where(a => a.DocumentId == documentId.Value);
+        }
+
+        if (userId.HasValue)
+        {
+            query = query.Where(a => a.UserId == userId.Value);
+        }
+
+        if (!string.IsNullOrWhiteSpace(action))
+        {
+            var act = action.Trim();
+            query = query.Where(a => a.Action == act);
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim().ToLower();
+            query = query.Where(a =>
+                (a.Details != null && a.Details.ToLower().Contains(term)) ||
+                (a.Document != null && (a.Document.RegistrationNumber.ToLower().Contains(term) || a.Document.Title.ToLower().Contains(term))) ||
+                a.User.FirstName.ToLower().Contains(term) ||
+                a.User.LastName.ToLower().Contains(term) ||
+                a.User.Email.ToLower().Contains(term));
+        }
+
+        var totalCount = await query.CountAsync(cancellationToken);
+
+        var items = await query
+            .OrderByDescending(a => a.CreatedAt)
+            .ThenByDescending(a => a.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .ToListAsync(cancellationToken);
+
+        return new PagedResultDto<AuditLogDto>
+        {
+            Items = items.Select(MapToAuditDto).ToList(),
+            TotalCount = totalCount,
+            Page = page,
+            PageSize = pageSize
+        };
+    }
+
+    private async Task<string?> ValidateCatalogAndRelationsAsync(
+        string documentType,
+        string direction,
+        string status,
+        string priority,
+        int senderDepartmentId,
+        int receiverDepartmentId,
+        int? assignedToUserId,
+        CancellationToken cancellationToken)
+    {
+        if (!DocumentConstants.DocumentTypes.Contains(documentType.Trim()))
+        {
+            return $"Yanlış sənəd növü. İcazə verilən növlər: {string.Join(", ", DocumentConstants.DocumentTypes)}.";
+        }
+
+        if (!DocumentConstants.Directions.Contains(direction.Trim()))
+        {
+            return $"Yanlış istiqamət. İcazə verilən istiqamətlər: {string.Join(", ", DocumentConstants.Directions)}.";
+        }
+
+        if (!string.IsNullOrWhiteSpace(status) && !DocumentConstants.Statuses.Contains(status.Trim()))
+        {
+            return $"Yanlış status. İcazə verilən statuslar: {string.Join(", ", DocumentConstants.Statuses)}.";
+        }
+
+        if (!string.IsNullOrWhiteSpace(priority) && !DocumentConstants.Priorities.Contains(priority.Trim()))
+        {
+            return $"Yanlış vaciblik dərəcəsi. İcazə verilənlər: {string.Join(", ", DocumentConstants.Priorities)}.";
+        }
+
+        var deptIds = await _db.Departments
+            .Where(d => d.IsActive && (d.Id == senderDepartmentId || d.Id == receiverDepartmentId))
+            .Select(d => d.Id)
+            .ToListAsync(cancellationToken);
+
+        if (!deptIds.Contains(senderDepartmentId))
+        {
+            return "Seçilmiş göndərən struktur bölməsi tapılmadı.";
+        }
+
+        if (!deptIds.Contains(receiverDepartmentId))
+        {
+            return "Seçilmiş alan struktur bölməsi tapılmadı.";
+        }
+
+        if (assignedToUserId.HasValue)
+        {
+            var assigneeExists = await _db.Users.AnyAsync(u => u.Id == assignedToUserId.Value && u.IsActive, cancellationToken);
+            if (!assigneeExists)
+            {
+                return "Təyin edilmiş icraçı istifadəçi tapılmadı.";
+            }
+        }
+
+        return null;
+    }
+
+    private async Task<(string RegistrationNumber, string BarcodeValue)> GenerateRegistrationIdentifiersAsync(
+        int year,
+        CancellationToken cancellationToken)
+    {
+        var prefix = $"DGK-{year}-";
+        var existingNumbers = await _db.Documents
+            .AsNoTracking()
+            .Where(d => d.RegistrationNumber.StartsWith(prefix))
+            .Select(d => d.RegistrationNumber)
+            .ToListAsync(cancellationToken);
+
+        var maxSequence = 0;
+        foreach (var number in existingNumbers)
+        {
+            var suffix = number[prefix.Length..];
+            if (int.TryParse(suffix, out var parsed) && parsed > maxSequence)
+            {
+                maxSequence = parsed;
+            }
+        }
+
+        var nextSequence = maxSequence + 1;
+        var regNumber = $"{prefix}{nextSequence:D5}";
+        var barcodeValue = $"DGK{year}{nextSequence:D5}";
+        return (regNumber, barcodeValue);
+    }
+
+    public static string BuildQrCodePayload(
+        string registrationNumber,
+        DateTime registrationDate,
+        string documentType,
+        string direction,
+        string status,
+        int version)
+    {
+        var core = $"DGK-ESD|NO:{registrationNumber}|DATE:{registrationDate:yyyy-MM-dd}|TYPE:{documentType}|DIR:{direction}|ST:{status}|VER:{version}";
+        var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(core));
+        var checksum = Convert.ToHexString(hashBytes)[..8];
+        return $"{core}|CHK:{checksum}";
+    }
+
+    private async Task<DocumentDetailDto> LoadDocumentDetailAsync(int id, CancellationToken cancellationToken)
+    {
+        var document = await _db.Documents
+            .AsNoTracking()
+            .Include(d => d.SenderDepartment)
+            .Include(d => d.ReceiverDepartment)
+            .Include(d => d.CreatedByUser).ThenInclude(u => u.Role)
+            .Include(d => d.AssignedToUser)
+            .Include(d => d.Versions).ThenInclude(v => v.CreatedByUser)
+            .Include(d => d.AuditLogs).ThenInclude(a => a.User).ThenInclude(u => u.Role)
+            .FirstAsync(d => d.Id == id, cancellationToken);
+
+        return new DocumentDetailDto
+        {
+            Id = document.Id,
+            RegistrationNumber = document.RegistrationNumber,
+            RegistrationDate = document.RegistrationDate,
+            Title = document.Title,
+            Description = document.Description,
+            Content = document.Content,
+            DocumentType = document.DocumentType,
+            Direction = document.Direction,
+            Category = document.Category,
+            NomenclatureCode = document.NomenclatureCode,
+            Status = document.Status,
+            Priority = document.Priority,
+            SenderDepartmentId = document.SenderDepartmentId,
+            SenderDepartmentCode = document.SenderDepartment.Code,
+            SenderDepartmentName = document.SenderDepartment.Name,
+            ReceiverDepartmentId = document.ReceiverDepartmentId,
+            ReceiverDepartmentCode = document.ReceiverDepartment.Code,
+            ReceiverDepartmentName = document.ReceiverDepartment.Name,
+            ExternalSender = document.ExternalSender,
+            ExternalReceiver = document.ExternalReceiver,
+            CreatedByUserId = document.CreatedByUserId,
+            CreatedByUserName = document.CreatedByUser.FullName,
+            CreatedByUserEmail = document.CreatedByUser.Email,
+            CreatedByUserRole = document.CreatedByUser.Role.Name,
+            AssignedToUserId = document.AssignedToUserId,
+            AssignedToUserName = document.AssignedToUser?.FullName,
+            BarcodeValue = document.BarcodeValue,
+            QrCodeValue = document.QrCodeValue,
+            CurrentVersion = document.CurrentVersion,
+            DueDate = document.DueDate,
+            CreatedAt = document.CreatedAt,
+            UpdatedAt = document.UpdatedAt,
+            SecurityRestricted = document.SecurityRestricted,
+            IsArchived = document.IsArchived,
+            ArchivedAt = document.ArchivedAt,
+            ArchiveFolderCode = document.ArchiveFolderCode,
+            ArchiveReason = document.ArchiveReason,
+            RetentionYears = document.RetentionYears,
+            Versions = document.Versions
+                .OrderByDescending(v => v.VersionNumber)
+                .Select(MapToVersionDto)
+                .ToList(),
+            AuditLogs = document.AuditLogs
+                .OrderByDescending(a => a.CreatedAt)
+                .ThenByDescending(a => a.Id)
+                .Select(MapToAuditDto)
+                .ToList()
+        };
+    }
+
+    private static DocumentListItemDto MapToListItem(Document d) => new()
+    {
+        Id = d.Id,
+        RegistrationNumber = d.RegistrationNumber,
+        RegistrationDate = d.RegistrationDate,
+        Title = d.Title,
+        DocumentType = d.DocumentType,
+        Direction = d.Direction,
+        Category = d.Category,
+        NomenclatureCode = d.NomenclatureCode,
+        Status = d.Status,
+        Priority = d.Priority,
+        SenderDepartmentId = d.SenderDepartmentId,
+        SenderDepartmentCode = d.SenderDepartment.Code,
+        SenderDepartmentName = d.SenderDepartment.Name,
+        ReceiverDepartmentId = d.ReceiverDepartmentId,
+        ReceiverDepartmentCode = d.ReceiverDepartment.Code,
+        ReceiverDepartmentName = d.ReceiverDepartment.Name,
+        ExternalSender = d.ExternalSender,
+        ExternalReceiver = d.ExternalReceiver,
+        CreatedByUserId = d.CreatedByUserId,
+        CreatedByUserName = d.CreatedByUser.FullName,
+        AssignedToUserId = d.AssignedToUserId,
+        AssignedToUserName = d.AssignedToUser?.FullName,
+        BarcodeValue = d.BarcodeValue,
+        CurrentVersion = d.CurrentVersion,
+        DueDate = d.DueDate,
+        CreatedAt = d.CreatedAt,
+        UpdatedAt = d.UpdatedAt
+    };
+
+    private static DocumentVersionDto MapToVersionDto(DocumentVersion v) => new()
+    {
+        Id = v.Id,
+        DocumentId = v.DocumentId,
+        VersionNumber = v.VersionNumber,
+        Title = v.Title,
+        Content = v.Content,
+        DocumentType = v.DocumentType,
+        Direction = v.Direction,
+        Category = v.Category,
+        NomenclatureCode = v.NomenclatureCode,
+        Status = v.Status,
+        Priority = v.Priority,
+        ChangeNote = v.ChangeNote,
+        CreatedByUserId = v.CreatedByUserId,
+        CreatedByUserName = v.CreatedByUser.FullName,
+        CreatedAt = v.CreatedAt
+    };
+
+    private static AuditLogDto MapToAuditDto(AuditLog a) => new()
+    {
+        Id = a.Id,
+        DocumentId = a.DocumentId,
+        DocumentRegistrationNumber = a.Document?.RegistrationNumber,
+        DocumentTitle = a.Document?.Title,
+        UserId = a.UserId,
+        UserFullName = a.User.FullName,
+        UserEmail = a.User.Email,
+        UserRole = a.User.Role?.Name ?? string.Empty,
+        Action = a.Action,
+        ActionDisplayName = a.ActionDisplayName,
+        VersionNumber = a.VersionNumber,
+        OldStatus = a.OldStatus,
+        NewStatus = a.NewStatus,
+        Details = a.Details,
+        IpAddress = a.IpAddress,
+        CreatedAt = a.CreatedAt
+    };
+}

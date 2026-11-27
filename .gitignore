@@ -1,0 +1,35 @@
+# .NET Backend build artifacts
+backend/bin/
+backend/obj/
+backend/backups/
+
+# Uploaded document attachments (keep folder structure in Git)
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# Frontend dependencies & build output
+frontend/node_modules/
+frontend/dist/
+
+# Environment variables (keep .env.example tracked)
+.env
+**/.env
+**/.env.local
+!**/.env.example
+
+# IDE & editor folders/files
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.swp
+
+# OS generated files
+Thumbs.db
+.DS_Store
+Desktop.ini
+
+# Logs
+*.log
+npm-debug.log*

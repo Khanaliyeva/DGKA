@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+@theme {
+  --color-dgk-navy: #0b1f3a;
+  --color-dgk-blue: #13315c;
+  --color-dgk-accent: #1d4e89;
+  --color-dgk-gold: #c8a24a;
+  --color-dgk-gold-light: #e4ca82;
+}
+
+@layer base {
+  body {
+    font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    background-color: #f4f7fa;
+    color: #0f172a;
+    overflow-x: hidden;
+  }
+}
+
+@media print {
+  aside,
+  header {
+    display: none !important;
+  }
+}
