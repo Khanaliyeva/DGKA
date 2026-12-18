@@ -8,7 +8,6 @@ using Microsoft.AspNetCore.Mvc;
 namespace DgkEsd.Api.Controllers;
 
 [ApiController]
-[Route("api/documents/{documentId:int}/workflow")]
 [Authorize]
 public class WorkflowController : ControllerBase
 {
@@ -19,7 +18,29 @@ public class WorkflowController : ControllerBase
         _workflowService = workflowService;
     }
 
-    [HttpGet]
+    /// <summary>
+    /// Hazırda cari istifadəçinin (və ya Admin üçün bütün aktiv) razılıq/rəy/imza növbəsində olan sənədlər.
+    /// </summary>
+    [HttpGet("api/workflow/my-pending")]
+    [Authorize(Policy = Permissions.Read)]
+    [ProducesResponseType(typeof(IReadOnlyList<PendingApprovalItemDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<PendingApprovalItemDto>>> GetMyPending(
+        [FromQuery] bool allActive = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryGetCurrentUserId(out var userId))
+        {
+            return Unauthorized();
+        }
+
+        var role = User.FindFirstValue(ClaimTypes.Role) ?? string.Empty;
+        var allowAll = allActive && string.Equals(role, "Admin", StringComparison.OrdinalIgnoreCase);
+
+        var items = await _workflowService.GetPendingApprovalsAsync(userId, allowAll, cancellationToken);
+        return Ok(items);
+    }
+
+    [HttpGet("api/documents/{documentId:int}/workflow")]
     [Authorize(Policy = Permissions.Read)]
     [ProducesResponseType(typeof(IReadOnlyList<ApprovalStepDto>), StatusCodes.Status200OK)]
     public async Task<IActionResult> GetSteps(int documentId, CancellationToken cancellationToken)
@@ -28,7 +49,7 @@ public class WorkflowController : ControllerBase
         return ToActionResult(result);
     }
 
-    [HttpPost]
+    [HttpPost("api/documents/{documentId:int}/workflow")]
     [Authorize(Policy = Permissions.Edit)]
     [ProducesResponseType(typeof(IReadOnlyList<ApprovalStepDto>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
@@ -52,8 +73,12 @@ public class WorkflowController : ControllerBase
         return ToActionResult(result);
     }
 
-    [HttpPost("steps/{stepId:int}/decision")]
-    [Authorize(Policy = Permissions.Approve)]
+    /// <summary>
+    /// Cari növbədə olan istifadəçinin Razılıq / Rəy / Elektron İmza və ya Geri qaytarma qərarı.
+    /// Növbə və səlahiyyət yoxlaması WorkflowService daxilində icra olunur.
+    /// </summary>
+    [HttpPost("api/documents/{documentId:int}/workflow/steps/{stepId:int}/decision")]
+    [Authorize(Policy = Permissions.Read)]
     [ProducesResponseType(typeof(IReadOnlyList<ApprovalStepDto>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]

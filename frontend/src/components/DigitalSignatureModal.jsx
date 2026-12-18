@@ -30,18 +30,26 @@ export default function DigitalSignatureModal({
   step,
   documentNumber,
   documentTitle,
+  initialComment = '',
   onConfirm,
   submitting,
 }) {
   const [provider, setProvider] = useState('SİMA')
   const [signerIdentifier, setSignerIdentifier] = useState('')
   const [verificationCode, setVerificationCode] = useState('')
-  const [comment, setComment] = useState('')
+  const [comment, setComment] = useState(initialComment)
   const [localError, setLocalError] = useState('')
 
   if (!open || !step) return null
 
   const activeProvider = PROVIDERS.find((p) => p.id === provider) || PROVIDERS[0]
+  const stageLabel = step.stageNumber ? `Mərhələ ${step.stageNumber}` : `Addım ${step.stepOrder}`
+
+  const handleClose = () => {
+    setLocalError('')
+    setVerificationCode('')
+    onClose?.()
+  }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -58,12 +66,15 @@ export default function DigitalSignatureModal({
 
     await onConfirm({
       decision: 'Approve',
-      comment: comment.trim() || `${provider} elektron imzası ilə təsdiqləndi.`,
+      comment: comment.trim() || `${provider} elektron imzası ilə imzalandı.`,
       useDigitalSignature: true,
       signatureProvider: provider,
       signerIdentifier: signerIdentifier.trim(),
       verificationCode: verificationCode.trim(),
     })
+
+    setVerificationCode('')
+    setComment('')
   }
 
   return (
@@ -76,15 +87,15 @@ export default function DigitalSignatureModal({
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold">Elektron İmza ilə Təsdiq</h3>
+              <h3 className="text-base font-bold">Elektron İmza (SİMA / Asan İmza)</h3>
               <p className="text-xs text-slate-300">
-                {documentNumber} • Addım {step.stepOrder}: {step.stepTitle}
+                {documentNumber} • {stageLabel}: {step.stepTitle} ({step.actionType})
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="rounded-lg p-1 text-slate-300 hover:bg-white/10 hover:text-white"
             aria-label="Bağla"
           >
@@ -96,8 +107,9 @@ export default function DigitalSignatureModal({
           <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">
             <p className="font-semibold text-dgk-navy">{documentTitle}</p>
             <p className="mt-1">
-              İmza təsdiqləndikdə sənəd məzmunu və versiya əsasında <strong>SHA-256</strong> imza
-              hash-i və sertifikat seriyası yaradılaraq bazada saxlanılacaq.
+              İmza təsdiqləndikdə bu mərhələyə <strong>SHA-256</strong> imza hash-i və sertifikat
+              seriyası bağlanacaq, audit jurnalına yazılacaq və növbəti iştirakçıya avtomatik
+              bildiriş göndəriləcək.
             </p>
           </div>
 
@@ -140,11 +152,10 @@ export default function DigitalSignatureModal({
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
-                {activeProvider.identifierLabel} <span className="text-rose-500">*</span>
+                {activeProvider.identifierLabel} <span className="font-bold text-rose-500">*</span>
               </label>
               <input
                 type="text"
-                required
                 value={signerIdentifier}
                 onChange={(e) => setSignerIdentifier(e.target.value)}
                 placeholder={activeProvider.identifierPlaceholder}
@@ -154,13 +165,12 @@ export default function DigitalSignatureModal({
 
             <div>
               <label className="mb-1 block text-xs font-semibold text-slate-700">
-                {activeProvider.codeLabel} <span className="text-rose-500">*</span>
+                {activeProvider.codeLabel} <span className="font-bold text-rose-500">*</span>
               </label>
               <div className="relative">
                 <KeyRound className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-slate-400" />
                 <input
                   type="password"
-                  required
                   value={verificationCode}
                   onChange={(e) => setVerificationCode(e.target.value)}
                   placeholder={activeProvider.codePlaceholder}
@@ -178,7 +188,7 @@ export default function DigitalSignatureModal({
               type="text"
               value={comment}
               onChange={(e) => setComment(e.target.value)}
-              placeholder="Məs: Sənəd rəsmi qaydada vizalanıb və imzalanıb"
+              placeholder="Məs: Sənəd rəsmi qaydada yoxlanıldı və imzalandı"
               className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
             />
           </div>
@@ -186,7 +196,7 @@ export default function DigitalSignatureModal({
           <div className="flex items-center justify-end gap-2.5 border-t border-slate-100 pt-4">
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleClose}
               disabled={submitting}
               className="rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50"
             >
@@ -198,7 +208,7 @@ export default function DigitalSignatureModal({
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-800 disabled:opacity-60"
             >
               <ShieldCheck className="h-4 w-4" />
-              {submitting ? 'İmzalanır...' : `${provider} ilə İmzala və Təsdiqlə`}
+              {submitting ? 'İmzalanır...' : `${provider} ilə İmzala`}
             </button>
           </div>
         </form>

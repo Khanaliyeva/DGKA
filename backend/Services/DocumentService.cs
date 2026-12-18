@@ -11,15 +11,18 @@ public class DocumentService : IDocumentService
 {
     private readonly AppDbContext _db;
     private readonly INotificationService _notificationService;
+    private readonly IWorkflowService _workflowService;
     private readonly ILogger<DocumentService> _logger;
 
     public DocumentService(
         AppDbContext db,
         INotificationService notificationService,
+        IWorkflowService workflowService,
         ILogger<DocumentService> logger)
     {
         _db = db;
         _notificationService = notificationService;
+        _workflowService = workflowService;
         _logger = logger;
     }
 
@@ -323,7 +326,20 @@ public class DocumentService : IDocumentService
             {
                 await _db.SaveChangesAsync(cancellationToken);
 
-                if (document.AssignedToUserId.HasValue && document.AssignedToUserId.Value != currentUserId)
+                if (request.InitialWorkflowSteps is { Count: > 0 })
+                {
+                    await _workflowService.SetupWorkflowAsync(
+                        document.Id,
+                        new SetupWorkflowRequest
+                        {
+                            ExecutionMode = "Sequential",
+                            Steps = request.InitialWorkflowSteps
+                        },
+                        currentUserId,
+                        ipAddress,
+                        cancellationToken);
+                }
+                else if (document.AssignedToUserId.HasValue && document.AssignedToUserId.Value != currentUserId)
                 {
                     await _notificationService.NotifyUserAsync(
                         userId: document.AssignedToUserId.Value,

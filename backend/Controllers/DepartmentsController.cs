@@ -35,7 +35,8 @@ public class DepartmentsController : ControllerBase
                 Code = d.Code,
                 Name = d.Name,
                 Description = d.Description,
-                UserCount = d.Users.Count
+                UserCount = d.Users.Count,
+                ActiveUserCount = d.Users.Count(u => u.IsActive)
             })
             .ToListAsync(cancellationToken);
 
@@ -57,7 +58,8 @@ public class DepartmentsController : ControllerBase
                 Code = d.Code,
                 Name = d.Name,
                 Description = d.Description,
-                UserCount = d.Users.Count
+                UserCount = d.Users.Count,
+                ActiveUserCount = d.Users.Count(u => u.IsActive)
             })
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -71,5 +73,90 @@ public class DepartmentsController : ControllerBase
         }
 
         return Ok(department);
+    }
+
+    /// <summary>
+    /// Müəyyən struktur bölməsinə bağlı bütün əməkdaşların siyahısı.
+    /// </summary>
+    [HttpGet("{id:int}/users")]
+    [Authorize]
+    [ProducesResponseType(typeof(IReadOnlyList<DepartmentMemberDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<IReadOnlyList<DepartmentMemberDto>>> GetDepartmentUsers(
+        int id,
+        CancellationToken cancellationToken)
+    {
+        var deptExists = await _db.Departments
+            .AsNoTracking()
+            .AnyAsync(d => d.Id == id, cancellationToken);
+
+        if (!deptExists)
+        {
+            return NotFound(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status404NotFound,
+                Message = "Struktur bölməsi tapılmadı."
+            });
+        }
+
+        var members = await _db.Users
+            .AsNoTracking()
+            .Include(u => u.Role)
+            .Include(u => u.Department)
+            .Where(u => u.DepartmentId == id)
+            .OrderByDescending(u => u.IsActive)
+            .ThenBy(u => u.FirstName)
+            .ThenBy(u => u.LastName)
+            .ToListAsync(cancellationToken);
+
+        var result = members.Select(u => new DepartmentMemberDto
+        {
+            Id = u.Id,
+            FirstName = u.FirstName,
+            LastName = u.LastName,
+            FatherName = u.FatherName,
+            FullName = u.FullName,
+            Email = u.Email,
+            Position = u.Position,
+            PhoneNumber = u.PhoneNumber,
+            RoleId = u.RoleId,
+            RoleName = u.Role.Name,
+            RoleDisplayName = u.Role.DisplayName,
+            DepartmentId = u.DepartmentId,
+            DepartmentCode = u.Department.Code,
+            DepartmentName = u.Department.Name,
+            IsActive = u.IsActive,
+            CreatedAt = u.CreatedAt,
+            LastLoginAt = u.LastLoginAt
+        }).ToList();
+
+        return Ok(result);
+    }
+
+    /// <summary>
+    /// Sistemdəki bütün rollar və onların RBAC imtiyazları (bütün daxil olmuş istifadəçilər üçün baxış).
+    /// </summary>
+    [HttpGet("roles-matrix")]
+    [Authorize]
+    [ProducesResponseType(typeof(IReadOnlyList<RoleWithPermissionsDto>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<RoleWithPermissionsDto>>> GetRolesMatrix(
+        CancellationToken cancellationToken)
+    {
+        var roles = await _db.Roles
+            .AsNoTracking()
+            .Include(r => r.RolePermissions)
+            .Include(r => r.Users)
+            .OrderBy(r => r.Id)
+            .ToListAsync(cancellationToken);
+
+        return Ok(roles.Select(r => new RoleWithPermissionsDto
+        {
+            Id = r.Id,
+            Name = r.Name,
+            DisplayName = r.DisplayName,
+            Description = r.Description,
+            UserCount = r.Users.Count,
+            Permissions = r.RolePermissions.Select(p => p.Permission).OrderBy(p => p).ToList()
+        }).ToList());
     }
 }

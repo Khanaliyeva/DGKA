@@ -48,6 +48,11 @@ public class CreateDocumentRequest
 
     public DateTime? DueDate { get; set; }
     public bool SecurityRestricted { get; set; }
+
+    /// <summary>
+    /// İxtiyari olaraq sənəd yaradılan anda çoxmərhələli razılıq/imza marşrutu təyin edilə bilər.
+    /// </summary>
+    public List<CreateApprovalStepItem>? InitialWorkflowSteps { get; set; }
 }
 
 public class UpdateDocumentRequest

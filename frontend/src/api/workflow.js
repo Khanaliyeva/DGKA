@@ -2,13 +2,23 @@ import api from './axios'
 
 // ==================== WORKFLOW & DIGITAL SIGNATURE ====================
 
+export async function getMyPendingWorkflowSteps(allActive = false) {
+  const { data } = await api.get('/workflow/my-pending', {
+    params: allActive ? { allActive: true } : undefined,
+  })
+  return data
+}
+
 export async function getWorkflowSteps(documentId) {
   const { data } = await api.get(`/documents/${documentId}/workflow`)
   return data
 }
 
-export async function setupWorkflow(documentId, steps) {
-  const { data } = await api.post(`/documents/${documentId}/workflow`, { steps })
+export async function setupWorkflow(documentId, steps, executionMode = 'Sequential') {
+  const { data } = await api.post(`/documents/${documentId}/workflow`, {
+    executionMode,
+    steps,
+  })
   return data
 }
 

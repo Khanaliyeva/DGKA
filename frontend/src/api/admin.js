@@ -37,6 +37,23 @@ export async function deleteDocument(documentId) {
   return data
 }
 
+// ==================== DEPARTMENTS & RBAC MATRIX ====================
+
+export async function getDepartments() {
+  const { data } = await api.get('/departments')
+  return data
+}
+
+export async function getDepartmentUsers(departmentId) {
+  const { data } = await api.get(`/departments/${departmentId}/users`)
+  return data
+}
+
+export async function getRolesMatrix() {
+  const { data } = await api.get('/departments/roles-matrix')
+  return data
+}
+
 // ==================== ADMIN: USERS, ROLES, DEPARTMENTS ====================
 
 export async function getAdminUsers() {
@@ -44,8 +61,18 @@ export async function getAdminUsers() {
   return data
 }
 
+export async function createAdminUser(payload) {
+  const { data } = await api.post('/admin/users', payload)
+  return data
+}
+
 export async function updateAdminUser(userId, payload) {
   const { data } = await api.put(`/admin/users/${userId}`, payload)
+  return data
+}
+
+export async function removeAdminUser(userId) {
+  const { data } = await api.delete(`/admin/users/${userId}`)
   return data
 }
 

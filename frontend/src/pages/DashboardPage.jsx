@@ -21,6 +21,7 @@ const STATUS_BAR_COLORS = {
   Razılaşdırmada: 'bg-amber-500',
   İcrada: 'bg-sky-500',
   Təsdiqlənmiş: 'bg-emerald-600',
+  'Təsdiqləndi / İmzalandı': 'bg-emerald-700',
   Arxiv: 'bg-indigo-500',
 }
 

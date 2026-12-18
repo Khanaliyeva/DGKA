@@ -34,7 +34,9 @@ public class DashboardController : ControllerBase
         var totalDocuments = await _db.Documents.CountAsync(cancellationToken);
         var inProgressDocuments = await _db.Documents.CountAsync(d => d.Status == "İcrada", cancellationToken);
         var pendingResolutionDocuments = await _db.Documents.CountAsync(d => d.Status == "Razılaşdırmada", cancellationToken);
-        var approvedDocuments = await _db.Documents.CountAsync(d => d.Status == "Təsdiqlənmiş", cancellationToken);
+        var approvedDocuments = await _db.Documents.CountAsync(
+            d => d.Status == "Təsdiqlənmiş" || d.Status == "Təsdiqləndi / İmzalandı",
+            cancellationToken);
 
         var recentDocuments = await _db.Documents
             .AsNoTracking()
@@ -103,7 +105,7 @@ public class DashboardController : ControllerBase
         var draftDocs = documents.Count(d => d.Status == "Qaralama");
         var pendingDocs = documents.Count(d => d.Status == "Razılaşdırmada");
         var inProgressDocs = documents.Count(d => d.Status == "İcrada");
-        var approvedDocs = documents.Count(d => d.Status == "Təsdiqlənmiş");
+        var approvedDocs = documents.Count(d => d.Status is "Təsdiqlənmiş" or "Təsdiqləndi / İmzalandı");
         var archivedDocs = documents.Count(d => d.IsArchived || d.Status == "Arxiv");
 
         var overdueTasks = tasks.Count(t => t.Status != "Tamamlandı" && t.DueDate < now);
@@ -111,7 +113,7 @@ public class DashboardController : ControllerBase
         var completedTasks = tasks.Count(t => t.Status == "Tamamlandı");
 
         // Turnaround speed: average days from CreatedAt to UpdatedAt for Approved/Archived docs
-        var finalizedDocs = documents.Where(d => d.Status is "Təsdiqlənmiş" or "Arxiv").ToList();
+        var finalizedDocs = documents.Where(d => d.Status is "Təsdiqlənmiş" or "Təsdiqləndi / İmzalandı" or "Arxiv").ToList();
         var avgTurnaroundDays = finalizedDocs.Count > 0
             ? Math.Round(finalizedDocs.Average(d => Math.Max(0.1, (d.UpdatedAt - d.CreatedAt).TotalDays)), 1)
             : 0.0;

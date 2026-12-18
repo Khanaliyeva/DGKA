@@ -27,6 +27,7 @@ public static class DocumentConstants
         "Razılaşdırmada",
         "İcrada",
         "Təsdiqlənmiş",
+        "Təsdiqləndi / İmzalandı",
         "Arxiv"
     };
 
@@ -56,8 +57,10 @@ public static class DocumentConstants
         public const string StatusChanged = "StatusChanged";
         public const string WorkflowCreated = "WorkflowCreated";
         public const string WorkflowApproved = "WorkflowApproved";
+        public const string WorkflowReviewed = "WorkflowReviewed";
         public const string WorkflowSigned = "WorkflowSigned";
         public const string WorkflowRejected = "WorkflowRejected";
+        public const string WorkflowReturned = "WorkflowReturned";
         public const string TaskAssigned = "TaskAssigned";
         public const string TaskAccepted = "TaskAccepted";
         public const string TaskUpdated = "TaskUpdated";
@@ -75,9 +78,11 @@ public static class DocumentConstants
             Updated => "Redaktə edildi",
             StatusChanged => "Status dəyişdirildi",
             WorkflowCreated => "Marşrut təyin edildi",
-            WorkflowApproved => "Viza / Təsdiq edildi",
-            WorkflowSigned => "Elektron imza ilə təsdiqləndi",
-            WorkflowRejected => "Təsdiqdən imtina edildi",
+            WorkflowApproved => "Razılıq verildi",
+            WorkflowReviewed => "Rəy / Məlumat təsdiqləndi",
+            WorkflowSigned => "Elektron imza ilə imzalandı",
+            WorkflowRejected => "Geri qaytarıldı (Yaradana)",
+            WorkflowReturned => "Əvvəlki mərhələyə geri qaytarıldı",
             TaskAssigned => "Dərkənar / Tapşırıq təyin edildi",
             TaskAccepted => "Tapşırıq qəbul edildi",
             TaskUpdated => "İcra hesabatı yeniləndi",
@@ -91,7 +96,8 @@ public static class DocumentConstants
         };
     }
 
-    public static readonly string[] ApprovalActionTypes = { "Viza", "Razılaşdırma", "Təsdiq" };
+    public static readonly string[] ApprovalActionTypes = { "Razılıq", "Rəy", "İmza", "Viza", "Razılaşdırma", "Təsdiq" };
+    public static readonly string[] WorkflowExecutionModes = { "Sequential", "Parallel" };
     public static readonly string[] SignatureProviders = { "SİMA", "Asan İmza" };
     public static readonly string[] TaskPriorities = { "Adi", "Yüksək", "Təcili" };
     public static readonly string[] TaskStatuses = { "Yeni", "Qəbul edilib", "İcradadır", "Tamamlandı" };

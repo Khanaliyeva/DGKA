@@ -199,13 +199,17 @@ public class AppDbContext : DbContext
             entity.ToTable("document_approval_steps");
             entity.HasKey(s => s.Id);
             entity.HasIndex(s => new { s.DocumentId, s.StepOrder }).IsUnique();
+            entity.HasIndex(s => new { s.DocumentId, s.StageNumber });
             entity.HasIndex(s => s.ApproverUserId);
             entity.HasIndex(s => s.Status);
 
+            entity.Property(s => s.StageNumber).HasDefaultValue(1);
+            entity.Property(s => s.ExecutionMode).IsRequired().HasMaxLength(20).HasDefaultValue("Sequential");
             entity.Property(s => s.StepTitle).IsRequired().HasMaxLength(150);
             entity.Property(s => s.ActionType).IsRequired().HasMaxLength(50);
             entity.Property(s => s.Status).IsRequired().HasMaxLength(40);
             entity.Property(s => s.Comment).HasMaxLength(1500);
+            entity.Property(s => s.ReturnTarget).HasMaxLength(30);
             entity.Property(s => s.SignatureProvider).HasMaxLength(40);
             entity.Property(s => s.SignerIdentifier).HasMaxLength(80);
             entity.Property(s => s.CertificateSerial).HasMaxLength(100);

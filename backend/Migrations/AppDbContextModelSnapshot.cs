@@ -301,11 +301,14 @@ namespace DgkEsd.Api.Migrations
                     b.Property<int>("CreatedByUserId").HasColumnType("int");
                     b.Property<DateTime?>("DecisionAt").HasColumnType("datetime(6)");
                     b.Property<int>("DocumentId").HasColumnType("int");
+                    b.Property<string>("ExecutionMode").IsRequired().ValueGeneratedOnAdd().HasMaxLength(20).HasColumnType("varchar(20)").HasDefaultValue("Sequential");
                     b.Property<bool>("IsDigitallySigned").HasColumnType("tinyint(1)");
+                    b.Property<string>("ReturnTarget").HasMaxLength(30).HasColumnType("varchar(30)");
                     b.Property<string>("SignatureHash").HasMaxLength(128).HasColumnType("varchar(128)");
                     b.Property<string>("SignatureProvider").HasMaxLength(40).HasColumnType("varchar(40)");
                     b.Property<DateTime?>("SignedAt").HasColumnType("datetime(6)");
                     b.Property<string>("SignerIdentifier").HasMaxLength(80).HasColumnType("varchar(80)");
+                    b.Property<int>("StageNumber").ValueGeneratedOnAdd().HasColumnType("int").HasDefaultValue(1);
                     b.Property<string>("Status").IsRequired().HasMaxLength(40).HasColumnType("varchar(40)");
                     b.Property<int>("StepOrder").HasColumnType("int");
                     b.Property<string>("StepTitle").IsRequired().HasMaxLength(150).HasColumnType("varchar(150)");
@@ -313,6 +316,7 @@ namespace DgkEsd.Api.Migrations
                     b.HasIndex("ApproverUserId");
                     b.HasIndex("CreatedByUserId");
                     b.HasIndex("Status");
+                    b.HasIndex("DocumentId", "StageNumber");
                     b.HasIndex("DocumentId", "StepOrder").IsUnique();
                     b.ToTable("document_approval_steps", (string)null);
                 });

@@ -7,6 +7,7 @@ export const DOCUMENT_STATUSES = [
   'Razılaşdırmada',
   'İcrada',
   'Təsdiqlənmiş',
+  'Təsdiqləndi / İmzalandı',
   'Arxiv',
 ]
 
@@ -14,9 +15,10 @@ export const DOCUMENT_PRIORITIES = ['Adi', 'Təcili', 'Məxfi']
 
 export const STATUS_BADGE_STYLES = {
   Qaralama: 'bg-slate-100 text-slate-700 border-slate-200',
-  Razılaşdırmada: 'bg-amber-100 text-amber-800 border-amber-200',
-  İcrada: 'bg-sky-100 text-sky-800 border-sky-200',
+  Razılaşdırmada: 'bg-sky-100 text-sky-800 border-sky-200',
+  İcrada: 'bg-amber-100 text-amber-800 border-amber-200',
   Təsdiqlənmiş: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+  'Təsdiqləndi / İmzalandı': 'bg-emerald-100 text-emerald-900 border-emerald-300',
   Arxiv: 'bg-indigo-100 text-indigo-800 border-indigo-200',
 }
 
@@ -39,8 +41,10 @@ export const AUDIT_ACTION_STYLES = {
   StatusChanged: 'bg-amber-100 text-amber-800 border-amber-200',
   WorkflowCreated: 'bg-indigo-100 text-indigo-800 border-indigo-200',
   WorkflowApproved: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+  WorkflowReviewed: 'bg-sky-100 text-sky-800 border-sky-200',
   WorkflowSigned: 'bg-teal-100 text-teal-800 border-teal-200',
   WorkflowRejected: 'bg-rose-100 text-rose-800 border-rose-200',
+  WorkflowReturned: 'bg-amber-100 text-amber-800 border-amber-200',
   TaskAssigned: 'bg-amber-100 text-amber-800 border-amber-200',
   TaskAccepted: 'bg-indigo-100 text-indigo-800 border-indigo-200',
   TaskUpdated: 'bg-sky-100 text-sky-800 border-sky-200',

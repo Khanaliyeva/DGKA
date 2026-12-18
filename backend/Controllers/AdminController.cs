@@ -1,9 +1,11 @@
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using DgkEsd.Api.Data;
 using DgkEsd.Api.DTOs;
 using DgkEsd.Api.Models;
 using DgkEsd.Api.Security;
+using DgkEsd.Api.Validators;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -119,6 +121,155 @@ public class AdminController : ControllerBase
         }).ToList());
     }
 
+    [HttpPost("api/admin/users")]
+    [Authorize(Policy = Permissions.ManageUsers)]
+    [ProducesResponseType(typeof(AdminUserDto), StatusCodes.Status201Created)]
+    public async Task<IActionResult> CreateUser(
+        [FromBody] CreateAdminUserRequest request,
+        CancellationToken cancellationToken)
+    {
+        const string requiredEmailDomain = "@customs.gov.az";
+
+        var firstName = request.FirstName?.Trim() ?? string.Empty;
+        var lastName = request.LastName?.Trim() ?? string.Empty;
+        var fatherName = string.IsNullOrWhiteSpace(request.FatherName) ? null : request.FatherName.Trim();
+
+        if ((string.IsNullOrWhiteSpace(firstName) || string.IsNullOrWhiteSpace(lastName)) &&
+            !string.IsNullOrWhiteSpace(request.FullName))
+        {
+            var parts = request.FullName
+                .Trim()
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+            if (parts.Length < 2)
+            {
+                return BadRequest(new ApiErrorResponse
+                {
+                    StatusCode = StatusCodes.Status400BadRequest,
+                    Message = "Əməkdaşın adı və soyadı tam daxil edilməlidir (məsələn: Orxan Məmmədov)."
+                });
+            }
+
+            firstName = parts[0];
+            lastName = parts[1];
+            if (parts.Length >= 3 && string.IsNullOrWhiteSpace(fatherName))
+            {
+                fatherName = string.Join(" ", parts.Skip(2));
+            }
+        }
+
+        if (string.IsNullOrWhiteSpace(firstName) || string.IsNullOrWhiteSpace(lastName))
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                Message = "Əməkdaşın adı və soyadı boş ola bilməz."
+            });
+        }
+
+        var passwordErrors = PasswordPolicyValidator.Validate(request.Password);
+        if (passwordErrors.Count > 0)
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                Message = "İlkin şifrə təhlükəsizlik tələblərinə cavab vermir.",
+                Errors = passwordErrors
+            });
+        }
+
+        var rawEmail = request.Email.Trim().ToLowerInvariant();
+        if (!rawEmail.Contains('@') && !string.IsNullOrWhiteSpace(rawEmail))
+        {
+            rawEmail += requiredEmailDomain;
+        }
+
+        if (!rawEmail.EndsWith(requiredEmailDomain, StringComparison.OrdinalIgnoreCase) ||
+            rawEmail.Length <= requiredEmailDomain.Length ||
+            rawEmail.IndexOf('@') != rawEmail.Length - requiredEmailDomain.Length)
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                Message = "Yalnız @customs.gov.az domenli xidməti e-poçt ünvanı qəbul olunur."
+            });
+        }
+
+        var emailExists = await _db.Users
+            .AsNoTracking()
+            .AnyAsync(u => u.Email == rawEmail, cancellationToken);
+
+        if (emailExists)
+        {
+            return Conflict(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status409Conflict,
+                Message = "Bu e-poçt ünvanı artıq sistemdə qeydiyyatdan keçib."
+            });
+        }
+
+        var role = await _db.Roles.FirstOrDefaultAsync(r => r.Id == request.RoleId, cancellationToken);
+        var department = await _db.Departments.FirstOrDefaultAsync(d => d.Id == request.DepartmentId && d.IsActive, cancellationToken);
+
+        if (role is null || department is null)
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                Message = "Seçilmiş rol və ya struktur bölməsi mövcud deyil."
+            });
+        }
+
+        var user = new User
+        {
+            FirstName = firstName,
+            LastName = lastName,
+            FatherName = fatherName,
+            Email = rawEmail,
+            PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password, workFactor: 11),
+            Position = string.IsNullOrWhiteSpace(request.Position) ? null : request.Position.Trim(),
+            PhoneNumber = string.IsNullOrWhiteSpace(request.PhoneNumber) ? null : request.PhoneNumber.Trim(),
+            RoleId = role.Id,
+            DepartmentId = department.Id,
+            IsActive = request.IsActive,
+            CreatedAt = DateTime.UtcNow
+        };
+
+        _db.Users.Add(user);
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            return Conflict(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status409Conflict,
+                Message = "Bu e-poçt ünvanı artıq sistemdə mövcuddur."
+            });
+        }
+
+        return StatusCode(StatusCodes.Status201Created, new AdminUserDto
+        {
+            Id = user.Id,
+            FirstName = user.FirstName,
+            LastName = user.LastName,
+            FatherName = user.FatherName,
+            FullName = user.FullName,
+            Email = user.Email,
+            Position = user.Position,
+            PhoneNumber = user.PhoneNumber,
+            RoleId = role.Id,
+            RoleName = role.Name,
+            DepartmentId = department.Id,
+            DepartmentCode = department.Code,
+            DepartmentName = department.Name,
+            IsActive = user.IsActive,
+            CreatedAt = user.CreatedAt,
+            LastLoginAt = user.LastLoginAt
+        });
+    }
+
     [HttpPut("api/admin/users/{id:int}")]
     [Authorize(Policy = Permissions.ManageUsers)]
     public async Task<IActionResult> UpdateUser(
@@ -146,6 +297,69 @@ public class AdminController : ControllerBase
 
         await _db.SaveChangesAsync(cancellationToken);
         return Ok(new { message = "İstifadəçi məlumatları yeniləndi." });
+    }
+
+    [HttpDelete("api/admin/users/{id:int}")]
+    [Authorize(Policy = Permissions.ManageUsers)]
+    public async Task<IActionResult> RemoveUser(int id, CancellationToken cancellationToken)
+    {
+        var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == id, cancellationToken);
+        if (user is null)
+        {
+            return NotFound(new ApiErrorResponse { StatusCode = 404, Message = "Əməkdaş tapılmadı." });
+        }
+
+        var currentIdRaw = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
+        if (int.TryParse(currentIdRaw, out var currentUserId) && currentUserId == id)
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                Message = "Öz hesabınızı bölmədən çıxara və ya silə bilməzsiniz."
+            });
+        }
+
+        var hasDocuments = await _db.Documents.AnyAsync(
+            d => d.CreatedByUserId == id || d.ArchivedByUserId == id,
+            cancellationToken);
+        var hasVersions = await _db.DocumentVersions.AnyAsync(v => v.CreatedByUserId == id, cancellationToken);
+        var hasSteps = await _db.DocumentApprovalSteps.AnyAsync(s => s.ApproverUserId == id, cancellationToken);
+        var hasTasks = await _db.DocumentTasks.AnyAsync(
+            t => t.AssignedByUserId == id || t.AssigneeUserId == id,
+            cancellationToken);
+        var hasAttachments = await _db.DocumentAttachments.AnyAsync(a => a.UploadedByUserId == id, cancellationToken);
+        var hasAudit = await _db.AuditLogs.AnyAsync(a => a.UserId == id, cancellationToken);
+
+        if (hasDocuments || hasVersions || hasSteps || hasTasks || hasAttachments || hasAudit)
+        {
+            user.IsActive = false;
+            await _db.SaveChangesAsync(cancellationToken);
+
+            return Ok(new
+            {
+                removed = false,
+                deactivated = true,
+                message = $"{user.FullName} üzrə sənəd və ya audit tarixçəsi mövcud olduğu üçün qeydlərin bütövlüyü qorunaraq hesabı deaktiv edildi. Başqa bölməyə keçirmək üçün redaktə düyməsindən istifadə edə bilərsiniz."
+            });
+        }
+
+        var userNotifications = await _db.Notifications
+            .Where(n => n.RecipientUserId == id)
+            .ToListAsync(cancellationToken);
+        if (userNotifications.Count > 0)
+        {
+            _db.Notifications.RemoveRange(userNotifications);
+        }
+
+        _db.Users.Remove(user);
+        await _db.SaveChangesAsync(cancellationToken);
+
+        return Ok(new
+        {
+            removed = true,
+            deactivated = false,
+            message = $"{user.FullName} bölmədən və sistemdən uğurla çıxarıldı."
+        });
     }
 
     // ==================== ROLES & PERMISSIONS MATRIX ====================
@@ -230,6 +444,17 @@ public class AdminController : ControllerBase
         CancellationToken cancellationToken)
     {
         var code = request.Code.Trim().ToUpperInvariant();
+        var name = request.Name.Trim();
+
+        if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(name))
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                Message = "Bölmə kodu və bölmə adı boş ola bilməz."
+            });
+        }
+
         if (await _db.Departments.AnyAsync(d => d.Code == code, cancellationToken))
         {
             return Conflict(new ApiErrorResponse { StatusCode = 409, Message = "Bu bölmə kodu artıq mövcuddur." });
@@ -238,7 +463,7 @@ public class AdminController : ControllerBase
         var dept = new Department
         {
             Code = code,
-            Name = request.Name.Trim(),
+            Name = name,
             Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim(),
             IsActive = request.IsActive,
             CreatedAt = DateTime.UtcNow
@@ -253,7 +478,8 @@ public class AdminController : ControllerBase
             Code = dept.Code,
             Name = dept.Name,
             Description = dept.Description,
-            UserCount = 0
+            UserCount = 0,
+            ActiveUserCount = 0
         });
     }
 
@@ -319,7 +545,8 @@ public class AdminController : ControllerBase
             Code = dept.Code,
             Name = dept.Name,
             Description = dept.Description,
-            UserCount = dept.Users.Count
+            UserCount = dept.Users.Count,
+            ActiveUserCount = dept.Users.Count(u => u.IsActive)
         });
     }
 

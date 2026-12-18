@@ -3,7 +3,7 @@ using System.ComponentModel.DataAnnotations;
 namespace DgkEsd.Api.Models;
 
 /// <summary>
-/// Sənəd üçün ardıcıl razılaşdırma, vizalama, təsdiq və elektron imza addımı.
+/// Sənəd üçün çoxmərhələli (ardıcıl və ya paralel qrup) razılıq, rəy və elektron imza addımı.
 /// </summary>
 public class DocumentApprovalStep
 {
@@ -13,29 +13,41 @@ public class DocumentApprovalStep
     public Document Document { get; set; } = null!;
 
     /// <summary>
-    /// Ardıcıllıq nömrəsi (1, 2, 3...).
+    /// Unikal sıralama nömrəsi (1, 2, 3...).
     /// </summary>
     public int StepOrder { get; set; }
 
     /// <summary>
-    /// Məsələn: Şöbə müdiri, Hüquq/İdarə rəisi, Sədr müavini.
+    /// Mərhələ nömrəsi (1, 2, 3...). Eyni StageNumber-ə malik addımlar paralel qrup kimi icra olunur.
+    /// </summary>
+    public int StageNumber { get; set; } = 1;
+
+    /// <summary>
+    /// İcra rejimi: Sequential (Ardıcıl) və ya Parallel (Paralel qrup).
+    /// </summary>
+    [Required]
+    [MaxLength(20)]
+    public string ExecutionMode { get; set; } = "Sequential";
+
+    /// <summary>
+    /// Məsələn: Hazırlayan / İcraçı, Şöbə müdiri, Rəhbərlik (Yekun İmza).
     /// </summary>
     [Required]
     [MaxLength(150)]
     public string StepTitle { get; set; } = string.Empty;
 
     /// <summary>
-    /// Viza, Razılaşdırma, Təsdiq.
+    /// Əməliyyat növü: Razılıq, Rəy, İmza (köhnə Viza/Razılaşdırma/Təsdiq dəyərləri də dəstəklənir).
     /// </summary>
     [Required]
     [MaxLength(50)]
-    public string ActionType { get; set; } = "Viza";
+    public string ActionType { get; set; } = "Razılıq";
 
     public int ApproverUserId { get; set; }
     public User ApproverUser { get; set; } = null!;
 
     /// <summary>
-    /// Gözləyir, Aktiv, Təsdiqləndi, İmtina edildi, Ləğv edildi.
+    /// Gözləyir, Aktiv, Təsdiqləndi, İmzalandı, Rəy verildi, Geri qaytarıldı, Ləğv edildi.
     /// </summary>
     [Required]
     [MaxLength(40)]
@@ -43,6 +55,12 @@ public class DocumentApprovalStep
 
     [MaxLength(1500)]
     public string? Comment { get; set; }
+
+    /// <summary>
+    /// Geri qaytarma hədəfi: PreviousStage və ya Creator.
+    /// </summary>
+    [MaxLength(30)]
+    public string? ReturnTarget { get; set; }
 
     public DateTime? DecisionAt { get; set; }
 

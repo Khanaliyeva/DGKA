@@ -6,35 +6,56 @@ namespace DgkEsd.Api.DTOs;
 
 public class SetupWorkflowRequest
 {
+    /// <summary>
+    /// Ümumi rejim: Sequential (Ardıcıl) və ya Parallel (Paralel).
+    /// Fərdi addımlarda StageNumber verilərsə, eyni StageNumber paralel qrup yaradır.
+    /// </summary>
+    [MaxLength(20)]
+    public string ExecutionMode { get; set; } = "Sequential";
+
     [Required]
-    [MinLength(1, ErrorMessage = "Ən azı 1 razılaşdırma addımı əlavə edilməlidir.")]
+    [MinLength(1, ErrorMessage = "Ən azı 1 razılaşdırma mərhələsi əlavə edilməlidir.")]
     public List<CreateApprovalStepItem> Steps { get; set; } = new();
 }
 
 public class CreateApprovalStepItem
 {
-    [Required(ErrorMessage = "Addım adı daxil edilməlidir.")]
+    [Required(ErrorMessage = "Mərhələ adı daxil edilməlidir.")]
     [MaxLength(150)]
     public string StepTitle { get; set; } = string.Empty;
 
+    /// <summary>
+    /// Razılıq (Approve), Rəy (Review), İmza (Sign).
+    /// </summary>
     [Required]
     [MaxLength(50)]
-    public string ActionType { get; set; } = "Viza";
+    public string ActionType { get; set; } = "Razılıq";
 
-    [Range(1, int.MaxValue, ErrorMessage = "Təsdiq edən əməkdaş seçilməlidir.")]
+    [Range(1, int.MaxValue, ErrorMessage = "Məsul əməkdaş seçilməlidir.")]
     public int ApproverUserId { get; set; }
+
+    /// <summary>
+    /// Ardıcıl mərhələ nömrəsi (1, 2, 3...). Eyni nömrə verildikdə paralel qrup olur.
+    /// </summary>
+    public int? StageNumber { get; set; }
 }
 
 public class ApprovalDecisionRequest
 {
     /// <summary>
-    /// Approve və ya Reject.
+    /// Approve (Razılıq / Rəy / İmza) və ya Reject (Geri qaytar / İmtina).
     /// </summary>
     [Required]
     public string Decision { get; set; } = "Approve";
 
     [MaxLength(1500)]
     public string? Comment { get; set; }
+
+    /// <summary>
+    /// Reject zamanı geri qaytarma hədəfi: Creator (sənədi yaradana) və ya PreviousStage (əvvəlki mərhələyə).
+    /// </summary>
+    [MaxLength(30)]
+    public string? ReturnTarget { get; set; }
 
     /// <summary>
     /// Elektron imza (SİMA / Asan İmza simulyasiya) istifadə olunubsa true.
@@ -65,6 +86,8 @@ public class ApprovalStepDto
     public int Id { get; set; }
     public int DocumentId { get; set; }
     public int StepOrder { get; set; }
+    public int StageNumber { get; set; }
+    public string ExecutionMode { get; set; } = "Sequential";
     public string StepTitle { get; set; } = string.Empty;
     public string ActionType { get; set; } = string.Empty;
     public int ApproverUserId { get; set; }
@@ -74,6 +97,7 @@ public class ApprovalStepDto
     public string ApproverDepartmentCode { get; set; } = string.Empty;
     public string Status { get; set; } = string.Empty;
     public string? Comment { get; set; }
+    public string? ReturnTarget { get; set; }
     public DateTime? DecisionAt { get; set; }
     public bool IsDigitallySigned { get; set; }
     public string? SignatureProvider { get; set; }
@@ -82,6 +106,27 @@ public class ApprovalStepDto
     public string? SignatureHash { get; set; }
     public DateTime? SignedAt { get; set; }
     public DateTime CreatedAt { get; set; }
+}
+
+public class PendingApprovalItemDto
+{
+    public int StepId { get; set; }
+    public int DocumentId { get; set; }
+    public string DocumentRegistrationNumber { get; set; } = string.Empty;
+    public string DocumentTitle { get; set; } = string.Empty;
+    public string DocumentType { get; set; } = string.Empty;
+    public string DocumentPriority { get; set; } = string.Empty;
+    public string DocumentStatus { get; set; } = string.Empty;
+    public int StepOrder { get; set; }
+    public int StageNumber { get; set; }
+    public int TotalStages { get; set; }
+    public string ExecutionMode { get; set; } = "Sequential";
+    public string StepTitle { get; set; } = string.Empty;
+    public string ActionType { get; set; } = string.Empty;
+    public int ApproverUserId { get; set; }
+    public string ApproverFullName { get; set; } = string.Empty;
+    public string CreatedByUserName { get; set; } = string.Empty;
+    public DateTime AssignedAt { get; set; }
 }
 
 // ==================== RESOLUTIONS & TASKS ====================

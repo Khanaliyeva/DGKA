@@ -80,6 +80,43 @@ public class UpdateAdminUserRequest
     public bool IsActive { get; set; } = true;
 }
 
+public class CreateAdminUserRequest
+{
+    [MaxLength(200)]
+    public string? FullName { get; set; }
+
+    [MaxLength(100)]
+    public string? FirstName { get; set; }
+
+    [MaxLength(100)]
+    public string? LastName { get; set; }
+
+    [MaxLength(100)]
+    public string? FatherName { get; set; }
+
+    [Required(ErrorMessage = "E-poçt ünvanı daxil edilməlidir.")]
+    [MaxLength(255)]
+    public string Email { get; set; } = string.Empty;
+
+    [Required(ErrorMessage = "İlkin şifrə daxil edilməlidir.")]
+    [MaxLength(128)]
+    public string Password { get; set; } = string.Empty;
+
+    [MaxLength(150)]
+    public string? Position { get; set; }
+
+    [MaxLength(30)]
+    public string? PhoneNumber { get; set; }
+
+    [Range(1, int.MaxValue, ErrorMessage = "Rol seçilməlidir.")]
+    public int RoleId { get; set; }
+
+    [Range(1, int.MaxValue, ErrorMessage = "Struktur bölməsi seçilməlidir.")]
+    public int DepartmentId { get; set; }
+
+    public bool IsActive { get; set; } = true;
+}
+
 public class RoleWithPermissionsDto
 {
     public int Id { get; set; }
