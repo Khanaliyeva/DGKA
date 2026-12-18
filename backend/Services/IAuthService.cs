@@ -15,4 +15,5 @@ public interface IAuthService
     Task<ServiceResult<AuthResponse>> RegisterAsync(RegisterRequest request, CancellationToken cancellationToken = default);
     Task<ServiceResult<AuthResponse>> LoginAsync(LoginRequest request, CancellationToken cancellationToken = default);
     Task<ServiceResult<UserProfileDto>> GetCurrentUserAsync(int userId, CancellationToken cancellationToken = default);
+    Task<ServiceResult<AuthResponse>> RefreshTokenAsync(int userId, CancellationToken cancellationToken = default);
 }

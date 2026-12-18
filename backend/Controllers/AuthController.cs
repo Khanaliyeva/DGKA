@@ -76,7 +76,7 @@ public class AuthController : ControllerBase
     [ProducesResponseType(StatusCodes.Status401Unauthorized)]
     public async Task<IActionResult> Me(CancellationToken cancellationToken)
     {
-        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
         if (!int.TryParse(userIdClaim, out var userId))
         {
             return Unauthorized(new ApiErrorResponse
@@ -94,6 +94,39 @@ public class AuthController : ControllerBase
             {
                 StatusCode = result.StatusCode,
                 Message = result.ErrorMessage ?? "İstifadəçi tapılmadı."
+            });
+        }
+
+        return Ok(result.Data);
+    }
+
+    /// <summary>
+    /// Bazadakı aktual rol və icazə claim-ləri ilə yeni JWT token qaytarır.
+    /// </summary>
+    [HttpPost("refresh")]
+    [Authorize]
+    [ProducesResponseType(typeof(AuthResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    public async Task<IActionResult> Refresh(CancellationToken cancellationToken)
+    {
+        var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
+        if (!int.TryParse(userIdClaim, out var userId))
+        {
+            return Unauthorized(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status401Unauthorized,
+                Message = "Etibarsız autentifikasiya tokeni."
+            });
+        }
+
+        var result = await _authService.RefreshTokenAsync(userId, cancellationToken);
+        if (!result.IsSuccess)
+        {
+            return StatusCode(result.StatusCode, new ApiErrorResponse
+            {
+                StatusCode = result.StatusCode,
+                Message = result.ErrorMessage ?? "Sessiya yenilənə bilmədi."
             });
         }
 

@@ -113,6 +113,23 @@ public static class DbInitializer
             logger.LogInformation("DGK ESD test istifadəçiləri uğurla əlavə edildi.");
         }
 
+        // Idempotent repair: ensure primary admin@customs.gov.az always holds Admin role and stays active
+        if (roles.TryGetValue("Admin", out var adminRoleId))
+        {
+            var primaryAdmin = await db.Users
+                .FirstOrDefaultAsync(u => u.Email == "admin@customs.gov.az");
+
+            if (primaryAdmin is not null && (primaryAdmin.RoleId != adminRoleId || !primaryAdmin.IsActive))
+            {
+                primaryAdmin.RoleId = adminRoleId;
+                primaryAdmin.IsActive = true;
+                await db.SaveChangesAsync();
+                logger.LogWarning(
+                    "admin@customs.gov.az hesabının rolu/statusu bərpa edildi -> Admin (RoleId={RoleId}, IsActive=true).",
+                    adminRoleId);
+            }
+        }
+
         // Seed Role Permissions Matrix (idempotent)
         if (!await db.RolePermissions.AnyAsync())
         {
@@ -135,6 +152,32 @@ public static class DbInitializer
             }
             await db.SaveChangesAsync();
             logger.LogInformation("DGK ESD rol-icazə (RBAC) matrisi uğurla yaradıldı.");
+        }
+        else if (roles.TryGetValue("Admin", out var existingAdminRoleId))
+        {
+            // Self-heal: guarantee Admin role always retains every system permission
+            var existingAdminPerms = await db.RolePermissions
+                .Where(rp => rp.RoleId == existingAdminRoleId)
+                .Select(rp => rp.Permission)
+                .ToListAsync();
+
+            var missingAdminPerms = Permissions.All
+                .Where(p => !existingAdminPerms.Contains(p, StringComparer.OrdinalIgnoreCase))
+                .ToList();
+
+            if (missingAdminPerms.Count > 0)
+            {
+                foreach (var perm in missingAdminPerms)
+                {
+                    db.RolePermissions.Add(new RolePermission
+                    {
+                        RoleId = existingAdminRoleId,
+                        Permission = perm
+                    });
+                }
+                await db.SaveChangesAsync();
+                logger.LogInformation("Admin rolunun çatışmayan RBAC icazələri bərpa edildi.");
+            }
         }
 
         // Seed Default System Security Settings

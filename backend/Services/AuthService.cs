@@ -204,28 +204,77 @@ public class AuthService : IAuthService
         );
     }
 
-    private static UserProfileDto MapToProfile(User user) => new()
+    public async Task<ServiceResult<AuthResponse>> RefreshTokenAsync(int userId, CancellationToken cancellationToken = default)
     {
-        Id = user.Id,
-        FirstName = user.FirstName,
-        LastName = user.LastName,
-        FatherName = user.FatherName,
-        FullName = user.FullName,
-        Email = user.Email,
-        Position = user.Position,
-        PhoneNumber = user.PhoneNumber,
-        Role = user.Role.Name,
-        RoleDisplayName = user.Role.DisplayName,
-        DepartmentId = user.DepartmentId,
-        DepartmentCode = user.Department.Code,
-        DepartmentName = user.Department.Name,
-        IsActive = user.IsActive,
-        CreatedAt = user.CreatedAt,
-        LastLoginAt = user.LastLoginAt,
-        Permissions = user.Role.RolePermissions != null && user.Role.RolePermissions.Count > 0
-            ? user.Role.RolePermissions.Select(rp => rp.Permission).Distinct().ToList()
-            : (Permissions.DefaultRolePermissions.TryGetValue(user.Role.Name, out var defaults)
-                ? defaults
-                : new[] { Permissions.Read })
-    };
+        var user = await _db.Users
+            .AsNoTracking()
+            .Include(u => u.Role).ThenInclude(r => r.RolePermissions)
+            .Include(u => u.Department)
+            .FirstOrDefaultAsync(u => u.Id == userId, cancellationToken);
+
+        if (user is null)
+        {
+            return new ServiceResult<AuthResponse>(
+                IsSuccess: false,
+                StatusCode: StatusCodes.Status404NotFound,
+                ErrorMessage: "İstifadəçi tapılmadı."
+            );
+        }
+
+        if (!user.IsActive)
+        {
+            return new ServiceResult<AuthResponse>(
+                IsSuccess: false,
+                StatusCode: StatusCodes.Status403Forbidden,
+                ErrorMessage: "Hesabınız deaktiv edilib. Zəhmət olmasa sistem administratoru ilə əlaqə saxlayın."
+            );
+        }
+
+        var (token, expiresAt) = _jwtTokenService.GenerateToken(user);
+
+        return new ServiceResult<AuthResponse>(
+            IsSuccess: true,
+            StatusCode: StatusCodes.Status200OK,
+            Data: new AuthResponse
+            {
+                AccessToken = token,
+                ExpiresAt = expiresAt,
+                User = MapToProfile(user)
+            }
+        );
+    }
+
+    private static UserProfileDto MapToProfile(User user)
+    {
+        var isAdminRole = string.Equals(user.Role.Name, "Admin", StringComparison.OrdinalIgnoreCase);
+
+        IReadOnlyList<string> effectivePermissions = isAdminRole
+            ? Permissions.All
+            : user.Role.RolePermissions != null && user.Role.RolePermissions.Count > 0
+                ? user.Role.RolePermissions.Select(rp => rp.Permission).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+                : (Permissions.DefaultRolePermissions.TryGetValue(user.Role.Name, out var defaults)
+                    ? defaults
+                    : new[] { Permissions.Read });
+
+        return new UserProfileDto
+        {
+            Id = user.Id,
+            FirstName = user.FirstName,
+            LastName = user.LastName,
+            FatherName = user.FatherName,
+            FullName = user.FullName,
+            Email = user.Email,
+            Position = user.Position,
+            PhoneNumber = user.PhoneNumber,
+            Role = user.Role.Name,
+            RoleDisplayName = user.Role.DisplayName,
+            DepartmentId = user.DepartmentId,
+            DepartmentCode = user.Department.Code,
+            DepartmentName = user.Department.Name,
+            IsActive = user.IsActive,
+            CreatedAt = user.CreatedAt,
+            LastLoginAt = user.LastLoginAt,
+            Permissions = effectivePermissions
+        };
+    }
 }

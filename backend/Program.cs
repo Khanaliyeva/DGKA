@@ -5,6 +5,7 @@ using DgkEsd.Api.DTOs;
 using DgkEsd.Api.Security;
 using DgkEsd.Api.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
@@ -84,11 +85,13 @@ builder.Services.AddAuthorization(options =>
     foreach (var permission in Permissions.All)
     {
         options.AddPolicy(permission, policy =>
-            policy.RequireAssertion(ctx =>
-                ctx.User.HasClaim(Permissions.ClaimType, permission) ||
-                ctx.User.IsInRole("Admin")));
+            policy.Requirements.Add(new PermissionRequirement(permission)));
     }
+
+    options.AddPolicy("ManageRoles", policy =>
+        policy.Requirements.Add(new PermissionRequirement(Permissions.ManageUsers)));
 });
+builder.Services.AddScoped<IAuthorizationHandler, PermissionAuthorizationHandler>();
 
 // 4. Application Services
 builder.Services.AddScoped<IJwtTokenService, JwtTokenService>();

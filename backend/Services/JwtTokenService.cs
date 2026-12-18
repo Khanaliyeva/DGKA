@@ -36,6 +36,7 @@ public class JwtTokenService : IJwtTokenService
             new(ClaimTypes.Email, user.Email),
             new(ClaimTypes.Name, user.FullName),
             new(ClaimTypes.Role, user.Role.Name),
+            new("role", user.Role.Name),
             new("roleDisplayName", user.Role.DisplayName),
             new("departmentId", user.DepartmentId.ToString()),
             new("departmentCode", user.Department.Code),
@@ -43,7 +44,12 @@ public class JwtTokenService : IJwtTokenService
             new(JwtRegisteredClaimNames.Jti, Guid.NewGuid().ToString())
         };
 
-        var rolePermissions = user.Role.RolePermissions?.Select(rp => rp.Permission).Distinct().ToList();
+        var isAdminRole = string.Equals(user.Role.Name, "Admin", StringComparison.OrdinalIgnoreCase);
+
+        var rolePermissions = isAdminRole
+            ? Permissions.All.ToList()
+            : user.Role.RolePermissions?.Select(rp => rp.Permission).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
         if (rolePermissions == null || rolePermissions.Count == 0)
         {
             rolePermissions = Permissions.DefaultRolePermissions.TryGetValue(user.Role.Name, out var defaults)

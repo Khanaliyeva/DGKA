@@ -283,11 +283,33 @@ public class AdminController : ControllerBase
             return NotFound(new ApiErrorResponse { StatusCode = 404, Message = "İstifadəçi tapılmadı." });
         }
 
-        var roleExists = await _db.Roles.AnyAsync(r => r.Id == request.RoleId, cancellationToken);
+        var targetRole = await _db.Roles.FirstOrDefaultAsync(r => r.Id == request.RoleId, cancellationToken);
         var deptExists = await _db.Departments.AnyAsync(d => d.Id == request.DepartmentId, cancellationToken);
-        if (!roleExists || !deptExists)
+        if (targetRole is null || !deptExists)
         {
             return BadRequest(new ApiErrorResponse { StatusCode = 400, Message = "Seçilmiş rol və ya struktur bölməsi mövcud deyil." });
+        }
+
+        // Protect primary system admin account from accidental role downgrade or deactivation
+        if (string.Equals(user.Email, "admin@customs.gov.az", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!string.Equals(targetRole.Name, "Admin", StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new ApiErrorResponse
+                {
+                    StatusCode = StatusCodes.Status400BadRequest,
+                    Message = "Əsas sistem administratoru (admin@customs.gov.az) hesabının rolu Admin-dən başqa rola dəyişdirilə bilməz."
+                });
+            }
+
+            if (!request.IsActive)
+            {
+                return BadRequest(new ApiErrorResponse
+                {
+                    StatusCode = StatusCodes.Status400BadRequest,
+                    Message = "Əsas sistem administratoru (admin@customs.gov.az) hesabı deaktiv edilə bilməz."
+                });
+            }
         }
 
         user.RoleId = request.RoleId;
@@ -325,7 +347,7 @@ public class AdminController : ControllerBase
         var hasVersions = await _db.DocumentVersions.AnyAsync(v => v.CreatedByUserId == id, cancellationToken);
         var hasSteps = await _db.DocumentApprovalSteps.AnyAsync(s => s.ApproverUserId == id, cancellationToken);
         var hasTasks = await _db.DocumentTasks.AnyAsync(
-            t => t.AssignedByUserId == id || t.AssigneeUserId == id,
+            t => t.AssignedByUserId == id || t.AssignedToUserId == id,
             cancellationToken);
         var hasAttachments = await _db.DocumentAttachments.AnyAsync(a => a.UploadedByUserId == id, cancellationToken);
         var hasAudit = await _db.AuditLogs.AnyAsync(a => a.UserId == id, cancellationToken);
@@ -344,7 +366,7 @@ public class AdminController : ControllerBase
         }
 
         var userNotifications = await _db.Notifications
-            .Where(n => n.RecipientUserId == id)
+            .Where(n => n.UserId == id)
             .ToListAsync(cancellationToken);
         if (userNotifications.Count > 0)
         {
