@@ -39,8 +39,10 @@ export async function deleteDocument(documentId) {
 
 // ==================== DEPARTMENTS & RBAC MATRIX ====================
 
-export async function getDepartments() {
-  const { data } = await api.get('/departments')
+export async function getDepartments(includeInactive = false) {
+  const { data } = await api.get('/departments', {
+    params: includeInactive ? { includeInactive: true } : undefined,
+  })
   return data
 }
 
@@ -93,6 +95,11 @@ export async function createAdminDepartment(payload) {
 
 export async function updateAdminDepartment(deptId, payload) {
   const { data } = await api.put(`/admin/departments/${deptId}`, payload)
+  return data
+}
+
+export async function toggleAdminDepartmentStatus(deptId, isActive) {
+  const { data } = await api.patch(`/admin/departments/${deptId}/status`, { isActive })
   return data
 }
 

@@ -59,7 +59,13 @@ public class AttachmentsController : ControllerBase
         [FromQuery] bool inline = false,
         CancellationToken cancellationToken = default)
     {
-        var result = await _attachmentService.GetForDownloadAsync(documentId, attachmentId, cancellationToken);
+        if (!TryGetCurrentUserId(out var userId))
+        {
+            return Unauthorized();
+        }
+
+        var isAdmin = User.IsInRole("Admin");
+        var result = await _attachmentService.GetForDownloadAsync(documentId, attachmentId, userId, isAdmin, inline, cancellationToken);
         if (!result.IsSuccess || result.Data is null)
         {
             return StatusCode(result.StatusCode, new ApiErrorResponse

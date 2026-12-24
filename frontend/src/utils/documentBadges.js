@@ -14,10 +14,18 @@ export const DOCUMENT_STATUSES = [
 export const DOCUMENT_PRIORITIES = ['Adi', 'Təcili', 'Məxfi']
 
 export const WORKFLOW_ACTION_OPTIONS = [
-  { value: 'Razılıq', label: 'Razılıq (Approve)' },
+  { value: 'Razılıq', label: 'Razılıq (Elektron İmza ilə)' },
+  { value: 'İmza', label: 'İmza (Elektron İmza)' },
   { value: 'Rəy', label: 'Rəy / Məlumat (Review)' },
-  { value: 'İmza', label: 'İmza (Sign)' },
   { value: 'Məlumatlandırma', label: 'Məlumatlandırma (Notify)' },
+]
+
+export const INTERMEDIATE_ACTION_OPTIONS = WORKFLOW_ACTION_OPTIONS
+
+export const DISPATCH_ACTION_OPTIONS = [
+  { value: 'Məlumatlandırma', label: 'Məlumatlandırma' },
+  { value: 'Razılıq', label: 'Razılıq' },
+  { value: 'Rəy', label: 'Rəy' },
 ]
 
 export function isCompletedWorkflowStatus(status) {

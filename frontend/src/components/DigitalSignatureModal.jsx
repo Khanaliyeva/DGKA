@@ -51,6 +51,8 @@ export default function DigitalSignatureModal({
     onClose?.()
   }
 
+  const isLegacySignStep = step.actionType === 'İmza'
+
   const handleSubmit = async (e) => {
     e.preventDefault()
     setLocalError('')
@@ -69,7 +71,7 @@ export default function DigitalSignatureModal({
     }
 
     await onConfirm({
-      decision: 'Sign',
+      decision: isLegacySignStep ? 'Sign' : 'Approve',
       comment: comment.trim(),
       useDigitalSignature: true,
       signatureProvider: provider,
@@ -91,7 +93,11 @@ export default function DigitalSignatureModal({
               <ShieldCheck className="h-5 w-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold">Elektron İmza (SİMA / Asan İmza)</h3>
+              <h3 className="text-base font-bold">
+                {isLegacySignStep
+                  ? 'Elektron İmza (SİMA / Asan İmza)'
+                  : 'Razılıq və Elektron İmza (SİMA / Asan İmza)'}
+              </h3>
               <p className="text-xs text-slate-300">
                 {documentNumber} • {stageLabel}: {step.stepTitle} ({step.actionType})
               </p>
@@ -215,7 +221,11 @@ export default function DigitalSignatureModal({
               className="inline-flex items-center gap-2 rounded-xl bg-emerald-700 px-5 py-2 text-sm font-semibold text-white shadow-xs transition hover:bg-emerald-800 disabled:opacity-60"
             >
               <ShieldCheck className="h-4 w-4" />
-              {submitting ? 'İmzalanır...' : `${provider} ilə İmzala`}
+              {submitting
+                ? 'İmzalanır...'
+                : isLegacySignStep
+                  ? `${provider} ilə İmzala`
+                  : `${provider} ilə Razılıq ver və İmzala`}
             </button>
           </div>
         </form>

@@ -10,6 +10,7 @@ import {
   Eye,
   FileSignature,
   GitBranch,
+  KeyRound,
   Layers,
   Lock,
   Pencil,
@@ -106,8 +107,11 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
   const [stepEntryError, setStepEntryError] = useState('')
   const [savingRoute, setSavingRoute] = useState(false)
 
-  // Active turn decision state
+  // Active turn decision + inline mandatory signature state for "Razılıq"
   const [decisionComment, setDecisionComment] = useState('')
+  const [sigProvider, setSigProvider] = useState('SİMA')
+  const [sigIdentifier, setSigIdentifier] = useState('')
+  const [sigCode, setSigCode] = useState('')
   const [returnTarget, setReturnTarget] = useState('Creator') // 'Creator' | 'PreviousStage'
   const [submittingDecision, setSubmittingDecision] = useState(false)
   const [signModalStep, setSignModalStep] = useState(null)
@@ -121,12 +125,13 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
   })
   const [savingStepEdit, setSavingStepEdit] = useState(false)
 
-  // Quick "Add Intermediate Step (Before Final)" state
+  // Quick "Add Step" state (can add after or before final responsible person)
   const [showQuickAddStep, setShowQuickAddStep] = useState(false)
   const [quickStep, setQuickStep] = useState({
     stepTitle: '',
     actionType: 'Razılıq',
     approverUserId: '',
+    position: 'End',
   })
   const [savingQuickStep, setSavingQuickStep] = useState(false)
 
@@ -170,6 +175,13 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
     return Array.from(map.entries()).sort((a, b) => a[0] - b[0])
   }, [steps])
 
+  const normalizeDraftOrder = (list, mode) => {
+    if (list.length === 0) return list
+    return mode === 'Sequential'
+      ? list.map((s, i) => ({ ...s, stageNumber: i + 1 }))
+      : list.map((s) => ({ ...s, stageNumber: Math.max(1, Number(s.stageNumber) || 1) }))
+  }
+
   const handleConfirmAddDraftStep = () => {
     setStepEntryError('')
     if (!newStep.stepTitle.trim()) {
@@ -186,15 +198,20 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
         ? Math.max(1, Number(newStep.stageNumber) || 1)
         : draftSteps.length + 1
 
-    setDraftSteps((prev) => [
-      ...prev,
-      {
-        stepTitle: newStep.stepTitle.trim(),
-        actionType: newStep.actionType,
-        approverUserId: newStep.approverUserId,
-        stageNumber: nextStage,
-      },
-    ])
+    setDraftSteps((prev) =>
+      normalizeDraftOrder(
+        [
+          ...prev,
+          {
+            stepTitle: newStep.stepTitle.trim(),
+            actionType: newStep.actionType,
+            approverUserId: newStep.approverUserId,
+            stageNumber: nextStage,
+          },
+        ],
+        routeMode
+      )
+    )
     setNewStep({
       stepTitle: '',
       actionType: 'Razılıq',
@@ -204,13 +221,7 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
   }
 
   const handleRemoveDraftStep = (idx) => {
-    setDraftSteps((prev) => {
-      const next = prev.filter((_, i) => i !== idx)
-      if (routeMode === 'Sequential') {
-        return next.map((s, i) => ({ ...s, stageNumber: i + 1 }))
-      }
-      return next
-    })
+    setDraftSteps((prev) => normalizeDraftOrder(prev.filter((_, i) => i !== idx), routeMode))
   }
 
   const handleMoveStep = (idx, direction) => {
@@ -221,10 +232,7 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
       const temp = clone[idx]
       clone[idx] = clone[targetIdx]
       clone[targetIdx] = temp
-      if (routeMode === 'Sequential') {
-        return clone.map((s, i) => ({ ...s, stageNumber: i + 1 }))
-      }
-      return clone
+      return normalizeDraftOrder(clone, routeMode)
     })
   }
 
@@ -235,10 +243,13 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
   const handleModeChange = (mode) => {
     setRouteMode(mode)
     setDraftSteps((prev) =>
-      prev.map((s, i) => ({
-        ...s,
-        stageNumber: mode === 'Parallel' ? 1 : i + 1,
-      }))
+      normalizeDraftOrder(
+        prev.map((s, i) => ({
+          ...s,
+          stageNumber: mode === 'Parallel' ? 1 : i + 1,
+        })),
+        mode
+      )
     )
   }
 
@@ -259,8 +270,8 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
         stageNumber: 2,
       },
       {
-        stepTitle: 'Rəhbərlik (Yekun İmza)',
-        actionType: 'İmza',
+        stepTitle: 'Rəhbərlik (Yekun Razılıq)',
+        actionType: 'Razılıq',
         approverUserId: '',
         stageNumber: 3,
       },
@@ -293,11 +304,16 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
       return
     }
 
+    const normalizedDrafts = normalizeDraftOrder(draftSteps, routeMode)
+
     setSavingRoute(true)
     try {
-      const payload = draftSteps.map((s, idx) => ({
+      const payload = normalizedDrafts.map((s, idx) => ({
         stepTitle: s.stepTitle.trim(),
-        actionType: s.actionType,
+        actionType:
+          document.assignedToUserId && Number(s.approverUserId) === document.assignedToUserId
+            ? 'Razılıq'
+            : s.actionType,
         approverUserId: Number(s.approverUserId),
         stageNumber:
           routeMode === 'Parallel'
@@ -338,6 +354,8 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
       const updated = await decideWorkflowStep(document.id, step.id, payload)
       setSteps(updated)
       setDecisionComment('')
+      setSigIdentifier('')
+      setSigCode('')
       setSignModalStep(null)
 
       if (payload.decision === 'Reject') {
@@ -352,7 +370,7 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
         )
       } else if (payload.useDigitalSignature) {
         setSuccessMsg(
-          `Mərhələ ${step.stageNumber} (${step.stepTitle}) ${payload.signatureProvider} elektron imzası ilə uğurla imzalandı.`
+          `Mərhələ ${step.stageNumber} (${step.stepTitle}) ${payload.signatureProvider} elektron imzası ilə uğurla təsdiqləndi və imzalandı.`
         )
       } else if (step.actionType === 'Rəy') {
         setSuccessMsg(`Mərhələ ${step.stageNumber} üzrə rəy təsdiqləndi.`)
@@ -396,9 +414,13 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
 
     setSavingStepEdit(true)
     try {
+      const isFinalEdit =
+        Boolean(document.assignedToUserId) &&
+        (step.approverUserId === document.assignedToUserId ||
+          Number(editingStepForm.approverUserId) === document.assignedToUserId)
       const updated = await updateWorkflowStep(document.id, step.id, {
         stepTitle: editingStepForm.stepTitle.trim(),
-        actionType: editingStepForm.actionType,
+        actionType: isFinalEdit ? 'Razılıq' : editingStepForm.actionType,
         approverUserId: Number(editingStepForm.approverUserId),
       })
       setSteps(updated)
@@ -433,27 +455,23 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
         stepTitle: quickStep.stepTitle.trim(),
         actionType: quickStep.actionType,
         approverUserId: Number(quickStep.approverUserId),
-        position: 'BeforeFinal',
+        position: quickStep.position || 'End',
       })
       setSteps(updated)
-      setQuickStep({ stepTitle: '', actionType: 'Razılıq', approverUserId: '' })
+      setQuickStep({ stepTitle: '', actionType: 'Razılıq', approverUserId: '', position: 'End' })
       setShowQuickAddStep(false)
-      setSuccessMsg('Yeni ara mərhələ Yekun məsul şəxsdən əvvələ uğurla əlavə edildi.')
+      setSuccessMsg('Yeni mərhələ marşruta uğurla əlavə edildi.')
       window.dispatchEvent(new Event('dgk:notifications-updated'))
       await onDocumentChanged?.()
     } catch (err) {
-      setError(err.response?.data?.message || 'Ara mərhələ əlavə edilərkən xəta baş verdi.')
+      setError(err.response?.data?.message || 'Mərhələ əlavə edilərkən xəta baş verdi.')
     } finally {
       setSavingQuickStep(false)
     }
   }
 
-  const maxStageNumber = stageGroups.length > 0 ? stageGroups[stageGroups.length - 1][0] : 0
   const isFinalAssignedStep = (step) =>
-    steps.length > 0 &&
-    (step.stageNumber || step.stepOrder) === maxStageNumber &&
-    Boolean(document.assignedToUserId) &&
-    step.approverUserId === document.assignedToUserId
+    Boolean(document.assignedToUserId) && step.approverUserId === document.assignedToUserId
   const canAddIntermediateStep =
     steps.length > 0 &&
     (isCreator || isDirectAssignee || activeHolders.some((h) => h.approverUserId === user?.id))
@@ -492,7 +510,7 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-violet-200 bg-violet-50 px-3.5 py-2 text-xs font-bold text-violet-800 transition hover:bg-violet-100"
             >
               <UserPlus className="h-3.5 w-3.5" />
-              Ara mərhələ əlavə et
+              Mərhələ əlavə et
             </button>
           )}
           {canEditRoute && (
@@ -521,7 +539,7 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
         </div>
       </div>
 
-      {/* Quick Add Intermediate Step Form (default: Before Final Responsible Person) */}
+      {/* Quick Add Step Form (supports before or after final responsible person) */}
       {showQuickAddStep && canAddIntermediateStep && (
         <form
           noValidate
@@ -531,10 +549,11 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
           <div className="flex items-center justify-between gap-2">
             <div>
               <p className="text-xs font-bold text-violet-950">
-                Yekun məsul şəxsdən əvvəl yeni ara mərhələ əlavə et
+                Marşruta yeni mərhələ əlavə et
               </p>
               <p className="text-[11px] text-violet-800/80">
-                Əlavə olunan mərhələ avtomatik olaraq sonuncu Yekun mərhələdən əvvəl yerləşdirilir.
+                Yeni mərhələni Yekun məsul şəxsdən sonraya (marşrutun sonuna), əvvələ və ya cari
+                mərhələdən sonraya əlavə edə bilərsiniz.
               </p>
             </div>
             <button
@@ -546,7 +565,7 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
             </button>
           </div>
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-            <div className="sm:col-span-4">
+            <div className="sm:col-span-3">
               <input
                 type="text"
                 aria-label="Vəzifə"
@@ -559,7 +578,7 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
                 className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-dgk-accent focus:outline-none"
               />
             </div>
-            <div className="sm:col-span-3">
+            <div className="sm:col-span-2">
               <select
                 value={quickStep.actionType}
                 onChange={(e) => setQuickStep((p) => ({ ...p, actionType: e.target.value }))}
@@ -587,6 +606,18 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
                     {u.fullName} ({u.role} / {u.departmentCode})
                   </option>
                 ))}
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <select
+                aria-label="Mövqe"
+                value={quickStep.position || 'End'}
+                onChange={(e) => setQuickStep((p) => ({ ...p, position: e.target.value }))}
+                className="w-full rounded-lg border border-slate-300 bg-white px-2 py-2 text-xs focus:border-dgk-accent focus:outline-none"
+              >
+                <option value="End">Sona (məsul şəxsdən sonra)</option>
+                <option value="BeforeFinal">Yekun məsul şəxsdən əvvələ</option>
+                <option value="AfterActive">Cari mərhələdən sonraya</option>
               </select>
             </div>
             <div className="sm:col-span-2">
@@ -813,102 +844,122 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
           </div>
 
           <div className="space-y-2.5">
-            {draftSteps.map((row, idx) => (
-              <div
-                key={idx}
-                className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-white p-3 lg:grid-cols-12"
-              >
-                {/* Order / Stage + Title */}
-                <div className="flex items-center gap-2 lg:col-span-4">
-                  {routeMode === 'Parallel' ? (
+            {draftSteps.map((row, idx) => {
+              const isAssignedDraftRow =
+                Boolean(document.assignedToUserId) &&
+                String(row.approverUserId) === String(document.assignedToUserId)
+              return (
+                <div
+                  key={idx}
+                  className={`grid grid-cols-1 gap-2 rounded-xl border p-3 lg:grid-cols-12 ${
+                    isAssignedDraftRow
+                      ? 'border-amber-300 bg-amber-50/40'
+                      : 'border-slate-200 bg-white'
+                  }`}
+                >
+                  {/* Order / Stage + Title */}
+                  <div className="flex items-center gap-2 lg:col-span-4">
+                    {routeMode === 'Parallel' ? (
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={row.stageNumber}
+                        onChange={(e) =>
+                          handleDraftChange(idx, 'stageNumber', Math.max(1, Number(e.target.value) || 1))
+                        }
+                        title="Mərhələ nömrəsi (eyni nömrə = paralel)"
+                        className="h-7 w-12 shrink-0 rounded-lg border border-sky-300 bg-sky-50 text-center font-mono text-xs font-bold text-dgk-navy focus:border-dgk-accent focus:outline-none"
+                      />
+                    ) : (
+                      <span
+                        className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold text-white ${
+                          isAssignedDraftRow ? 'bg-amber-600' : 'bg-dgk-navy'
+                        }`}
+                      >
+                        {idx + 1}
+                      </span>
+                    )}
                     <input
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={row.stageNumber}
-                      onChange={(e) =>
-                        handleDraftChange(idx, 'stageNumber', Math.max(1, Number(e.target.value) || 1))
-                      }
-                      title="Mərhələ nömrəsi (eyni nömrə = paralel)"
-                      className="h-7 w-12 shrink-0 rounded-lg border border-sky-300 bg-sky-50 text-center font-mono text-xs font-bold text-dgk-navy focus:border-dgk-accent focus:outline-none"
+                      type="text"
+                      aria-label="Vəzifə"
+                      value={row.stepTitle}
+                      onChange={(e) => handleDraftChange(idx, 'stepTitle', e.target.value)}
+                      placeholder="Məs: Şöbə müdiri"
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
                     />
-                  ) : (
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-dgk-navy text-xs font-bold text-white">
-                      {idx + 1}
-                    </span>
-                  )}
-                  <input
-                    type="text"
-                    aria-label="Vəzifə"
-                    value={row.stepTitle}
-                    onChange={(e) => handleDraftChange(idx, 'stepTitle', e.target.value)}
-                    placeholder="Məs: Şöbə müdiri"
-                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
-                  />
-                </div>
+                  </div>
 
-                {/* Action Type */}
-                <div className="lg:col-span-3">
-                  <select
-                    value={row.actionType}
-                    onChange={(e) => handleDraftChange(idx, 'actionType', e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium focus:border-dgk-accent focus:outline-none"
-                  >
-                    {WORKFLOW_ACTION_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                  {/* Action Type */}
+                  <div className="lg:col-span-3">
+                    {isAssignedDraftRow ? (
+                      <div className="flex h-full min-h-[30px] items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-950">
+                        <Lock className="h-3 w-3 shrink-0 text-amber-700" />
+                        <span className="truncate">Razılıq (Məcburi)</span>
+                      </div>
+                    ) : (
+                      <select
+                        value={row.actionType}
+                        onChange={(e) => handleDraftChange(idx, 'actionType', e.target.value)}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium focus:border-dgk-accent focus:outline-none"
+                      >
+                        {WORKFLOW_ACTION_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
 
-                {/* Approver User */}
-                <div className="lg:col-span-3">
-                  <select
-                    value={row.approverUserId}
-                    onChange={(e) => handleDraftChange(idx, 'approverUserId', e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
-                  >
-                    <option value="">— Seçin —</option>
-                    {users.map((u) => (
-                      <option key={u.id} value={u.id}>
-                        {u.fullName} ({u.role} / {u.departmentCode})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                  {/* Approver User */}
+                  <div className="lg:col-span-3">
+                    <select
+                      value={row.approverUserId}
+                      onChange={(e) => handleDraftChange(idx, 'approverUserId', e.target.value)}
+                      className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
+                    >
+                      <option value="">— Seçin —</option>
+                      {users.map((u) => (
+                        <option key={u.id} value={u.id}>
+                          {u.fullName} ({u.role} / {u.departmentCode})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-                {/* Up / Down / Remove Controls */}
-                <div className="flex items-center justify-end gap-1 lg:col-span-2">
-                  <button
-                    type="button"
-                    disabled={idx === 0}
-                    onClick={() => handleMoveStep(idx, -1)}
-                    className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 hover:text-dgk-navy disabled:opacity-30"
-                    title="Yuxarı qaldır"
-                  >
-                    <ArrowUp className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={idx === draftSteps.length - 1}
-                    onClick={() => handleMoveStep(idx, 1)}
-                    className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:bg-slate-100 hover:text-dgk-navy disabled:opacity-30"
-                    title="Aşağı endir"
-                  >
-                    <ArrowDown className="h-3.5 w-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveDraftStep(idx)}
-                    className="rounded-lg border border-rose-200 p-1.5 text-rose-500 hover:bg-rose-50 hover:text-rose-700"
-                    title="Mərhələni sil"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                  {/* Up / Down / Remove Controls */}
+                  <div className="flex items-center justify-end gap-1 lg:col-span-2">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => handleMoveStep(idx, -1)}
+                      className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-100 hover:text-dgk-navy disabled:opacity-30"
+                      title="Yuxarı qaldır"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === draftSteps.length - 1}
+                      onClick={() => handleMoveStep(idx, 1)}
+                      className="rounded-lg border border-slate-200 bg-white p-1.5 text-slate-500 hover:bg-slate-100 hover:text-dgk-navy disabled:opacity-30"
+                      title="Aşağı endir"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveDraftStep(idx)}
+                      className="rounded-lg border border-rose-200 bg-white p-1.5 text-rose-500 hover:bg-rose-50 hover:text-rose-700"
+                      title="Mərhələni sil"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -938,222 +989,146 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
         </form>
       )}
 
-      {/* Visual Stepper / Timeline Grouped by Stage */}
+      {/* Single Unified Vertical Stepper / Timeline (Kimdən → Kimə) */}
       {stageGroups.length > 0 && (
-        <div className="space-y-4">
-          {/* Clear Chain Bar (Kimdən → Kimə) */}
-          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
-            <p className="text-[11px] font-bold tracking-wide text-slate-500 uppercase">
-              Marşrut ardıcıllığı (Kimdən → Kimə)
-            </p>
-            <div className="flex flex-wrap items-stretch gap-2">
-              {stageGroups.map(([stageNum, groupSteps], idx) => {
-                const allDone = groupSteps.every((s) => isCompletedWorkflowStatus(s.status))
-                const anyActive = groupSteps.some((s) => s.status === 'Aktiv')
-                const anyRejected = groupSteps.some((s) => isRejectedStatus(s.status))
+        <div className="space-y-3">
+          <p className="text-[11px] font-bold tracking-wide text-slate-500 uppercase">
+            Marşrut ardıcıllığı (Kimdən → Kimə)
+          </p>
 
-                const boxClass = allDone
-                  ? 'border-emerald-300 bg-emerald-50/90 text-emerald-950'
-                  : anyRejected
-                    ? 'border-rose-300 bg-rose-50/90 text-rose-950'
-                    : anyActive
-                      ? 'border-sky-400 bg-sky-50 text-sky-950 ring-1 ring-sky-200'
-                      : 'border-slate-200 bg-white text-slate-700'
+          <div className="flex flex-col gap-2.5">
+            {stageGroups.map(([stageNum, groupSteps], stageIdx) => (
+              <div key={stageNum} className="flex flex-col gap-2">
+                {groupSteps.length > 1 && (
+                  <p className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-sky-800 uppercase">
+                    <Layers className="h-3.5 w-3.5" />
+                    Mərhələ {stageNum} — Paralel Qrup ({groupSteps.length} iştirakçı)
+                  </p>
+                )}
 
-                const getShortStatus = (status) => {
-                  if (status === 'Aktiv') return 'Cari'
-                  if (status === 'Gözləyir') return 'Gözlənilir'
-                  return status
-                }
+                {groupSteps.map((step) => {
+                  const isMyTurn = step.status === 'Aktiv' && step.approverUserId === user?.id
+                  const canAct = isMyTurn
+                  const visual = getStatusVisual(step.status, isMyTurn)
+                  const hasPreviousStage = stageNum > 1
+                  const isSign = step.actionType === 'İmza'
+                  const isReview = step.actionType === 'Rəy'
+                  const isNotify = step.actionType === 'Məlumatlandırma'
+                  const isStepEditable =
+                    !isCompletedWorkflowStatus(step.status) &&
+                    step.status !== 'Ləğv edildi' &&
+                    (isCreator || isDirectAssignee || isMyTurn)
+                  const isEditingThisStep = editingStepId === step.id
 
-                return (
-                  <div key={stageNum} className="flex items-center gap-2">
-                    <div className={`rounded-xl border px-3 py-2 text-xs shadow-2xs ${boxClass}`}>
-                      {groupSteps.length === 1 ? (
-                        <div>
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="font-mono font-bold text-dgk-navy">{stageNum}.</span>
-                            <span className="font-bold text-slate-900">
-                              {groupSteps[0].approverFullName}
-                            </span>
-                            {isFinalAssignedStep(groupSteps[0]) && (
-                              <span className="inline-flex items-center gap-0.5 rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                                <Lock className="h-2.5 w-2.5" />
-                                Yekun
-                              </span>
-                            )}
-                            <span className="rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-bold ring-1 ring-black/10">
-                              {groupSteps[0].actionType} • {getShortStatus(groupSteps[0].status)}
-                            </span>
+                  return (
+                    <div
+                      key={step.id}
+                      className={`rounded-2xl border p-4 transition ${visual.card}`}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3">
+                        <div className="flex items-start gap-3">
+                          <div
+                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold ${visual.circle}`}
+                          >
+                            {stageNum}
                           </div>
-                          <p className="mt-0.5 text-[11px] opacity-80">
-                            {groupSteps[0].stepTitle} • {groupSteps[0].approverRole} (
-                            {groupSteps[0].approverDepartmentCode})
-                          </p>
-                        </div>
-                      ) : (
-                        <div className="space-y-1">
-                          <div className="font-mono text-[10px] font-bold uppercase opacity-75">
-                            Mərhələ {stageNum} • Paralel qrup ({groupSteps.length})
-                          </div>
-                          {groupSteps.map((gs) => (
-                            <div key={gs.id} className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-bold text-slate-900">
-                                {gs.approverFullName}
-                              </span>
-                              {isFinalAssignedStep(gs) && (
-                                <span className="inline-flex items-center gap-0.5 rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900">
-                                  <Lock className="h-2.5 w-2.5" />
-                                  Yekun
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <h4 className="text-sm font-bold text-dgk-navy">{step.stepTitle}</h4>
+                              {isFinalAssignedStep(step) && (
+                                <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
+                                  Yekun məsul şəxs
                                 </span>
                               )}
-                              <span className="text-[11px] opacity-80">
-                                ({gs.stepTitle} • {gs.approverDepartmentCode})
+                              <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200">
+                                {step.actionType}
                               </span>
-                              <span className="rounded-full bg-white/90 px-2 py-0.5 text-[10px] font-bold ring-1 ring-black/10">
-                                {gs.actionType} • {getShortStatus(gs.status)}
+                              <span
+                                className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${visual.badge}`}
+                              >
+                                {visual.label}
                               </span>
                             </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-                    {idx < stageGroups.length - 1 && (
-                      <span className="text-base font-extrabold text-dgk-accent">→</span>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          </div>
 
-          {/* Detailed Step Cards */}
-          {stageGroups.map(([stageNum, groupSteps]) => (
-            <div key={stageNum} className="space-y-2.5">
-              {groupSteps.length > 1 && (
-                <p className="flex items-center gap-1.5 text-[11px] font-bold tracking-wider text-sky-800 uppercase">
-                  <Layers className="h-3.5 w-3.5" />
-                  Mərhələ {stageNum} — Paralel Qrup ({groupSteps.length} iştirakçı)
-                </p>
-              )}
-
-              {groupSteps.map((step) => {
-                const isMyTurn = step.status === 'Aktiv' && step.approverUserId === user?.id
-                const canAct = isMyTurn
-                const visual = getStatusVisual(step.status, isMyTurn)
-                const hasPreviousStage = stageNum > 1
-                const isSign = step.actionType === 'İmza'
-                const isReview = step.actionType === 'Rəy'
-                const isNotify = step.actionType === 'Məlumatlandırma'
-                const isStepEditable =
-                  !isCompletedWorkflowStatus(step.status) &&
-                  step.status !== 'Ləğv edildi' &&
-                  (isCreator || isDirectAssignee || isMyTurn)
-                const isEditingThisStep = editingStepId === step.id
-
-                return (
-                  <div
-                    key={step.id}
-                    className={`rounded-2xl border p-4 transition ${visual.card}`}
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <div className="flex items-start gap-3">
-                        <div
-                          className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-bold ${visual.circle}`}
-                        >
-                          {stageNum}
-                        </div>
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h4 className="text-sm font-bold text-dgk-navy">{step.stepTitle}</h4>
-                            {isFinalAssignedStep(step) && (
-                              <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-900">
-                                <Lock className="h-3 w-3" />
-                                Yekun
-                              </span>
-                            )}
-                            <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700 ring-1 ring-slate-200">
-                              {step.actionType}
-                            </span>
-                            <span
-                              className={`rounded-full border px-2.5 py-0.5 text-xs font-semibold ${visual.badge}`}
-                            >
-                              {visual.label}
-                            </span>
-                          </div>
-
-                          <p className="mt-1 text-xs text-slate-600">
-                            Məsul əməkdaş: <strong>{step.approverFullName}</strong> ({step.approverRole}{' '}
-                            • {step.approverDepartmentCode})
-                          </p>
-
-                          {step.comment && (
-                            <p className="mt-1.5 rounded-lg bg-white/90 px-3 py-1.5 text-xs text-slate-700 ring-1 ring-slate-200/80">
-                              <strong>Şərh / Əsaslandırma:</strong> {step.comment}
+                            <p className="mt-1 text-xs text-slate-600">
+                              Məsul əməkdaş: <strong>{step.approverFullName}</strong> ({step.approverRole}{' '}
+                              • {step.approverDepartmentCode})
                             </p>
+
+                            {step.comment && (
+                              <p className="mt-1.5 rounded-lg bg-white/90 px-3 py-1.5 text-xs text-slate-700 ring-1 ring-slate-200/80">
+                                <strong>Şərh / Əsaslandırma:</strong> {step.comment}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                          {isStepEditable && !isEditingThisStep && (
+                            <button
+                              type="button"
+                              onClick={() => startEditingExistingStep(step)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-dgk-accent hover:text-dgk-navy"
+                              title="Mərhələni redaktə et"
+                            >
+                              <Pencil className="h-3 w-3" />
+                              Redaktə et
+                            </button>
+                          )}
+                          {step.decisionAt && (
+                            <span className="flex items-center gap-1 text-[11px] text-slate-500">
+                              <Clock className="h-3 w-3" />
+                              {formatDateTime(step.decisionAt)}
+                            </span>
                           )}
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        {isStepEditable && !isEditingThisStep && (
-                          <button
-                            type="button"
-                            onClick={() => startEditingExistingStep(step)}
-                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-dgk-accent hover:text-dgk-navy"
-                            title="Mərhələni redaktə et"
-                          >
-                            <Pencil className="h-3 w-3" />
-                            Redaktə et
-                          </button>
-                        )}
-                        {step.decisionAt && (
-                          <span className="flex items-center gap-1 text-[11px] text-slate-500">
-                            <Clock className="h-3 w-3" />
-                            {formatDateTime(step.decisionAt)}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Inline Step Editor (for non-completed steps) */}
-                    {isEditingThisStep && (
-                      <form
-                        noValidate
-                        onSubmit={(e) => handleSaveExistingStepEdit(e, step)}
-                        className="mt-3 space-y-2.5 rounded-xl border border-indigo-200 bg-white p-3"
-                      >
-                        <p className="text-[11px] font-bold text-dgk-navy">
-                          Mərhələ {stageNum} redaktəsi
-                        </p>
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
-                          <div className="sm:col-span-4">
-                            <input
-                              type="text"
-                              aria-label="Vəzifə"
-                              value={editingStepForm.stepTitle}
-                              onChange={(e) =>
-                                setEditingStepForm((p) => ({ ...p, stepTitle: e.target.value }))
-                              }
-                              placeholder="Məs: Şöbə müdiri"
-                              className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
-                            />
-                          </div>
-                          <div className="sm:col-span-3">
-                            <select
-                              value={editingStepForm.actionType}
-                              onChange={(e) =>
-                                setEditingStepForm((p) => ({ ...p, actionType: e.target.value }))
-                              }
-                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
-                            >
-                              {WORKFLOW_ACTION_OPTIONS.map((opt) => (
-                                <option key={opt.value} value={opt.value}>
-                                  {opt.label}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
+                      {/* Inline Step Editor (for non-completed steps) */}
+                      {isEditingThisStep && (
+                        <form
+                          noValidate
+                          onSubmit={(e) => handleSaveExistingStepEdit(e, step)}
+                          className="mt-3 space-y-2.5 rounded-xl border border-indigo-200 bg-white p-3"
+                        >
+                          <p className="text-[11px] font-bold text-dgk-navy">
+                            Mərhələ {stageNum} redaktəsi
+                          </p>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                            <div className="sm:col-span-4">
+                              <input
+                                type="text"
+                                aria-label="Vəzifə"
+                                value={editingStepForm.stepTitle}
+                                onChange={(e) =>
+                                  setEditingStepForm((p) => ({ ...p, stepTitle: e.target.value }))
+                                }
+                                placeholder="Məs: Şöbə müdiri"
+                                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
+                              />
+                            </div>
+                            <div className="sm:col-span-3">
+                              {isFinalAssignedStep(step) ? (
+                                <div className="flex h-full items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-950">
+                                  <Lock className="h-3 w-3 shrink-0 text-amber-700" />
+                                  <span className="truncate">Razılıq (Məcburi)</span>
+                                </div>
+                              ) : (
+                                <select
+                                  value={editingStepForm.actionType}
+                                  onChange={(e) =>
+                                    setEditingStepForm((p) => ({ ...p, actionType: e.target.value }))
+                                  }
+                                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
+                                >
+                                  {WORKFLOW_ACTION_OPTIONS.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
+                            </div>
                           <div className="sm:col-span-5">
                             <select
                               value={editingStepForm.approverUserId}
@@ -1250,6 +1225,74 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
                           )}
                         </div>
 
+                        {!isNotify && !isSign && !isReview && (
+                          <div className="space-y-2 rounded-xl border border-emerald-200 bg-white p-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <p className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-900">
+                                <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                                Elektron İmza (Razılıq üçün məcburi)
+                              </p>
+                              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[10px] font-bold">
+                                {['SİMA', 'Asan İmza'].map((prov) => (
+                                  <button
+                                    key={prov}
+                                    type="button"
+                                    onClick={() => setSigProvider(prov)}
+                                    className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
+                                      sigProvider === prov
+                                        ? 'bg-emerald-700 text-white'
+                                        : 'text-slate-600 hover:text-dgk-navy'
+                                    }`}
+                                  >
+                                    {prov}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              <input
+                                type="text"
+                                aria-label={sigProvider === 'SİMA' ? 'FİN kod' : 'Mobil nömrə / ID'}
+                                value={sigIdentifier}
+                                onChange={(e) => {
+                                  setError('')
+                                  setSigIdentifier(e.target.value)
+                                }}
+                                placeholder={
+                                  sigProvider === 'SİMA'
+                                    ? 'FİN kod * (məs: 5DGK7A1)'
+                                    : 'Mobil nömrə / ID * (məs: +994 50 404 22 01)'
+                                }
+                                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
+                              />
+                              <div className="relative">
+                                <KeyRound className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                                <input
+                                  type="password"
+                                  aria-label={`${sigProvider} PIN kodu`}
+                                  value={sigCode}
+                                  onChange={(e) => {
+                                    setError('')
+                                    setSigCode(e.target.value)
+                                  }}
+                                  placeholder={`${sigProvider} təsdiq PIN kodu * (min. 4 simvol)`}
+                                  className="w-full rounded-lg border border-slate-300 py-1.5 pr-2.5 pl-8 text-xs focus:border-emerald-600 focus:outline-none"
+                                />
+                              </div>
+                            </div>
+                            {!(
+                              decisionComment.trim().length > 0 &&
+                              sigIdentifier.trim().length >= 4 &&
+                              sigCode.trim().length >= 4
+                            ) && (
+                              <p className="text-[11px] font-medium text-amber-800">
+                                Razılıq vermək üçün rəy mətni və Elektron İmza ({sigProvider})
+                                sahələri mütləq doldurulmalıdır.
+                              </p>
+                            )}
+                          </div>
+                        )}
+
                         <div className="flex flex-wrap items-center gap-2">
                           {isNotify ? (
                             <button
@@ -1342,18 +1385,28 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
                             <>
                               <button
                                 type="button"
-                                disabled={submittingDecision}
+                                disabled={
+                                  submittingDecision ||
+                                  !(
+                                    decisionComment.trim().length > 0 &&
+                                    sigIdentifier.trim().length >= 4 &&
+                                    sigCode.trim().length >= 4
+                                  )
+                                }
                                 onClick={() =>
                                   handleDecision(step, {
                                     decision: 'Approve',
                                     comment: decisionComment.trim(),
-                                    useDigitalSignature: false,
+                                    useDigitalSignature: true,
+                                    signatureProvider: sigProvider,
+                                    signerIdentifier: sigIdentifier.trim(),
+                                    verificationCode: sigCode.trim(),
                                   })
                                 }
-                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-dgk-navy px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-dgk-blue disabled:opacity-60"
+                                className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
                               >
-                                <CheckCircle2 className="h-3.5 w-3.5" />
-                                Razılıq ver
+                                <ShieldCheck className="h-4 w-4" />
+                                Razılıq ver və İmzala ({sigProvider})
                               </button>
                               <button
                                 type="button"
@@ -1383,8 +1436,14 @@ export default function DocumentWorkflowTab({ document, onDocumentChanged, refre
                   </div>
                 )
               })}
-            </div>
-          ))}
+                {stageIdx < stageGroups.length - 1 && (
+                  <div className="flex justify-center py-0.5">
+                    <ArrowDown className="h-4 w-4 text-dgk-accent" />
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       )}
 

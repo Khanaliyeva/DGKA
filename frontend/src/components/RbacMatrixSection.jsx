@@ -54,6 +54,8 @@ const RBAC_PERMISSIONS = [
   },
 ]
 
+const ADMIN_PROTECTED_PERMISSIONS = new Set(['Read', 'ManageUsers', 'ManageSystem'])
+
 export default function RbacMatrixSection({ roles, setRoles, canManageUsers, loading }) {
   const [dirtyRoleIds, setDirtyRoleIds] = useState([])
   const [savingRoleId, setSavingRoleId] = useState(null)
@@ -62,7 +64,7 @@ export default function RbacMatrixSection({ roles, setRoles, canManageUsers, loa
   const handleTogglePermission = (role, permKey) => {
     if (!canManageUsers) return
     const isAdminRole = role.name?.toLowerCase() === 'admin'
-    if (isAdminRole) return
+    if (isAdminRole && ADMIN_PROTECTED_PERMISSIONS.has(permKey)) return
 
     setFeedback({ type: '', text: '' })
     setRoles((prev) =>
@@ -222,7 +224,9 @@ export default function RbacMatrixSection({ roles, setRoles, canManageUsers, loa
 
                     {RBAC_PERMISSIONS.map((perm) => {
                       const granted = role.permissions.includes(perm.key)
-                      const interactive = canManageUsers && !isAdminRole
+                      const isLockedAdminPerm =
+                        isAdminRole && ADMIN_PROTECTED_PERMISSIONS.has(perm.key)
+                      const interactive = canManageUsers && !isLockedAdminPerm
 
                       return (
                         <td key={perm.key} className="px-2.5 py-4 text-center align-middle">
@@ -246,8 +250,8 @@ export default function RbacMatrixSection({ roles, setRoles, canManageUsers, loa
                           ) : (
                             <span
                               title={
-                                isAdminRole
-                                  ? 'Sistem Administratoru bütün icazələrə malikdir'
+                                isLockedAdminPerm
+                                  ? 'Admin özünü sistemdən kilidləməməsi üçün bu icazə sabit saxlanılır'
                                   : perm.description
                               }
                               className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border ${
@@ -256,7 +260,9 @@ export default function RbacMatrixSection({ roles, setRoles, canManageUsers, loa
                                   : 'border-slate-200 bg-slate-50 text-slate-300'
                               }`}
                             >
-                              {granted ? (
+                              {isLockedAdminPerm ? (
+                                <Lock className="h-3.5 w-3.5" />
+                              ) : granted ? (
                                 <Check className="h-4 w-4 stroke-[2.5]" />
                               ) : (
                                 <X className="h-4 w-4" />
@@ -269,26 +275,19 @@ export default function RbacMatrixSection({ roles, setRoles, canManageUsers, loa
 
                     {canManageUsers && (
                       <td className="py-4 pl-3 pr-5 text-right align-middle">
-                        {isAdminRole ? (
-                          <span className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-500">
-                            <Lock className="h-3.5 w-3.5" />
-                            Sabit
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            disabled={!isDirty || isSaving}
-                            onClick={() => handleSaveRole(role)}
-                            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-                              isDirty
-                                ? 'bg-dgk-navy text-white hover:bg-dgk-blue'
-                                : 'bg-slate-100 text-slate-400'
-                            } disabled:cursor-not-allowed disabled:opacity-60`}
-                          >
-                            <Save className="h-3.5 w-3.5" />
-                            {isSaving ? 'Saxlanır...' : 'Saxla'}
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          disabled={!isDirty || isSaving}
+                          onClick={() => handleSaveRole(role)}
+                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+                            isDirty
+                              ? 'bg-dgk-navy text-white hover:bg-dgk-blue'
+                              : 'bg-slate-100 text-slate-400'
+                          } disabled:cursor-not-allowed disabled:opacity-60`}
+                        >
+                          <Save className="h-3.5 w-3.5" />
+                          {isSaving ? 'Saxlanır...' : 'Saxla'}
+                        </button>
                       </td>
                     )}
                   </tr>

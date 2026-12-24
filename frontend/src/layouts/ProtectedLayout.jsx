@@ -66,7 +66,7 @@ export default function ProtectedLayout() {
   }
 
   return (
-    <div className="flex min-h-screen bg-[#f4f7fa]">
+    <div className="flex h-screen overflow-hidden bg-[#f4f7fa]">
       {/* Mobile overlay */}
       {sidebarOpen && (
         <div
@@ -75,19 +75,19 @@ export default function ProtectedLayout() {
         />
       )}
 
-      {/* Sidebar */}
+      {/* Sidebar (Fixed viewport height; User + Logout pinned with shrink-0 on every screen/tab) */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col bg-dgk-navy text-white transition-transform duration-200 lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex h-screen w-72 shrink-0 flex-col bg-dgk-navy text-white transition-transform duration-200 lg:static lg:translate-x-0 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="flex h-1 w-full">
+        <div className="flex h-1 w-full shrink-0">
           <div className="flex-1 bg-[#0092bc]" />
           <div className="flex-1 bg-[#e4002b]" />
           <div className="flex-1 bg-[#00af66]" />
         </div>
 
-        <div className="flex items-center justify-between border-b border-white/10 px-4 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-white/10 px-4 py-4">
           <DgkBrandHeader
             compact
             dark
@@ -104,7 +104,7 @@ export default function ProtectedLayout() {
           </button>
         </div>
 
-        <nav className="flex-1 space-y-1 overflow-y-auto px-3 py-4">
+        <nav className="min-h-0 flex-1 space-y-1 overflow-y-auto px-3 py-4">
           <p className="mb-2 px-3 text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
             ESD Modulları
           </p>
@@ -131,10 +131,10 @@ export default function ProtectedLayout() {
           })}
         </nav>
 
-        <div className="border-t border-white/10 p-4">
+        <div className="shrink-0 border-t border-white/10 p-4">
           <div className="mb-3 rounded-xl bg-white/6 p-3">
             <div className="flex items-center gap-2 text-xs text-dgk-gold-light">
-              <ShieldCheck className="h-4 w-4" />
+              <ShieldCheck className="h-4 w-4 shrink-0" />
               <span className="font-semibold">JWT Qorunan Sessiya</span>
             </div>
             <p className="mt-1.5 truncate text-sm font-semibold text-white">{user?.fullName}</p>
@@ -143,17 +143,17 @@ export default function ProtectedLayout() {
           <button
             type="button"
             onClick={handleLogout}
-            className="flex w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-medium text-slate-100 transition hover:border-rose-400/50 hover:bg-rose-500/20 hover:text-white"
+            className="flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-2.5 text-sm font-medium text-slate-100 transition hover:border-rose-400/50 hover:bg-rose-500/20 hover:text-white"
           >
-            <LogOut className="h-4 w-4" />
+            <LogOut className="h-4 w-4 shrink-0" />
             Sistemdən çıxış
           </button>
         </div>
       </aside>
 
       {/* Main Content Area */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:px-6">
+      <div className="flex h-screen min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="z-20 flex h-16 shrink-0 items-center justify-between border-b border-slate-200 bg-white/95 px-4 backdrop-blur-xs sm:px-6">
           <div className="flex items-center gap-3">
             <button
               type="button"
@@ -197,7 +197,7 @@ export default function ProtectedLayout() {
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8">
+        <main className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
           <Outlet />
         </main>
       </div>

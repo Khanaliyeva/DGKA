@@ -32,11 +32,15 @@ public class CreateDocumentRequest
 
     public DateTime? RegistrationDate { get; set; }
 
-    [Range(1, int.MaxValue, ErrorMessage = "Göndərən struktur bölməsi seçilməlidir.")]
     public int SenderDepartmentId { get; set; }
 
-    [Range(1, int.MaxValue, ErrorMessage = "Alan struktur bölməsi seçilməlidir.")]
     public int ReceiverDepartmentId { get; set; }
+
+    [MaxLength(250)]
+    public string? CustomReceiverDepartment { get; set; }
+
+    [MaxLength(50)]
+    public string? DispatchActionType { get; set; }
 
     [MaxLength(250)]
     public string? ExternalSender { get; set; }
@@ -90,11 +94,15 @@ public class UpdateDocumentRequest
 
     public DateTime? RegistrationDate { get; set; }
 
-    [Range(1, int.MaxValue, ErrorMessage = "Göndərən struktur bölməsi seçilməlidir.")]
     public int SenderDepartmentId { get; set; }
 
-    [Range(1, int.MaxValue, ErrorMessage = "Alan struktur bölməsi seçilməlidir.")]
     public int ReceiverDepartmentId { get; set; }
+
+    [MaxLength(250)]
+    public string? CustomReceiverDepartment { get; set; }
+
+    [MaxLength(50)]
+    public string? DispatchActionType { get; set; }
 
     [MaxLength(250)]
     public string? ExternalSender { get; set; }
@@ -167,6 +175,8 @@ public class DocumentListItemDto
     public int ReceiverDepartmentId { get; set; }
     public string ReceiverDepartmentCode { get; set; } = string.Empty;
     public string ReceiverDepartmentName { get; set; } = string.Empty;
+    public string? CustomReceiverDepartment { get; set; }
+    public string? DispatchActionType { get; set; }
     public string? ExternalSender { get; set; }
     public string? ExternalReceiver { get; set; }
     public int CreatedByUserId { get; set; }
@@ -270,6 +280,7 @@ public class DocumentMetadataDto
     public IReadOnlyList<string> Directions { get; set; } = Array.Empty<string>();
     public IReadOnlyList<string> Statuses { get; set; } = Array.Empty<string>();
     public IReadOnlyList<string> Priorities { get; set; } = Array.Empty<string>();
+    public IReadOnlyList<string> DispatchActionTypes { get; set; } = Array.Empty<string>();
     public IReadOnlyList<NomenclatureOptionDto> NomenclatureCodes { get; set; } = Array.Empty<NomenclatureOptionDto>();
     public IReadOnlyList<DepartmentDto> Departments { get; set; } = Array.Empty<DepartmentDto>();
     public IReadOnlyList<UserOptionDto> Users { get; set; } = Array.Empty<UserOptionDto>();

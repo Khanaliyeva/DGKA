@@ -188,6 +188,10 @@ namespace DgkEsd.Api.Migrations
                         .HasColumnType("int")
                         .HasDefaultValue(1);
 
+                    b.Property<string>("CustomReceiverDepartment")
+                        .HasMaxLength(250)
+                        .HasColumnType("varchar(250)");
+
                     b.Property<string>("Description")
                         .HasMaxLength(2000)
                         .HasColumnType("varchar(2000)");
@@ -198,6 +202,10 @@ namespace DgkEsd.Api.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("varchar(30)")
                         .HasDefaultValue("Daxili");
+
+                    b.Property<string>("DispatchActionType")
+                        .HasMaxLength(50)
+                        .HasColumnType("varchar(50)");
 
                     b.Property<string>("DocumentType")
                         .IsRequired()

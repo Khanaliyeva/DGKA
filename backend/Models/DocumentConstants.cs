@@ -109,6 +109,7 @@ public static class DocumentConstants
     }
 
     public static readonly string[] ApprovalActionTypes = { "Razılıq", "Rəy", "İmza", "Məlumatlandırma", "Viza", "Razılaşdırma", "Təsdiq" };
+    public static readonly string[] DispatchActionTypes = { "Məlumatlandırma", "Razılıq", "Rəy" };
     public static readonly string[] WorkflowExecutionModes = { "Sequential", "Parallel" };
     public static readonly string[] SignatureProviders = { "SİMA", "Asan İmza" };
     public static readonly string[] TaskPriorities = { "Adi", "Yüksək", "Təcili" };

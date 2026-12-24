@@ -12,6 +12,7 @@ import {
   KeyRound,
   Mail,
   Plus,
+  Power,
   Search,
   Shield,
   UserMinus,
@@ -28,6 +29,8 @@ import {
   getDepartmentUsers,
   getRolesMatrix,
   removeAdminUser,
+  toggleAdminDepartmentStatus,
+  updateAdminDepartment,
 } from '../api/admin'
 import AllEmployeesTable from '../components/AllEmployeesTable'
 import EditEmployeeModal from '../components/EditEmployeeModal'
@@ -101,12 +104,14 @@ export default function DepartmentsPage({ initialView = 'departments' }) {
   const [removingMemberId, setRemovingMemberId] = useState(null)
   const [editingEmployee, setEditingEmployee] = useState(null)
 
-  // Modal: Create New Department
+  // Modal: Create / Edit Department & Deactivate state
   const [deptModalOpen, setDeptModalOpen] = useState(false)
-  const [deptForm, setDeptForm] = useState({ code: '', name: '', description: '' })
+  const [editingDept, setEditingDept] = useState(null)
+  const [deptForm, setDeptForm] = useState({ code: '', name: '', description: '', isActive: true })
   const [deptTouched, setDeptTouched] = useState({ code: false, name: false })
   const [deptSubmitting, setDeptSubmitting] = useState(false)
   const [deptError, setDeptError] = useState('')
+  const [togglingDeptId, setTogglingDeptId] = useState(null)
 
   // Modal: Create New Employee
   const [userModalOpen, setUserModalOpen] = useState(false)
@@ -131,7 +136,7 @@ export default function DepartmentsPage({ initialView = 'departments' }) {
   const [userErrorList, setUserErrorList] = useState([])
 
   const refreshDepartmentsAndRoles = useCallback(async () => {
-    const requests = [getDepartments(), getRolesMatrix()]
+    const requests = [getDepartments(canManageUsers), getRolesMatrix()]
     if (canManageUsers) requests.push(getAdminUsers())
 
     const [deptsRes, rolesRes, usersRes] = await Promise.allSettled(requests)
@@ -155,7 +160,7 @@ export default function DepartmentsPage({ initialView = 'departments' }) {
 
   useEffect(() => {
     let active = true
-    const requests = [getDepartments(), getRolesMatrix()]
+    const requests = [getDepartments(canManageUsers), getRolesMatrix()]
     if (canManageUsers) requests.push(getAdminUsers())
 
     Promise.allSettled(requests)
@@ -259,7 +264,7 @@ export default function DepartmentsPage({ initialView = 'departments' }) {
     }
   }
 
-  // ==================== MODAL: CREATE NEW DEPARTMENT ====================
+  // ==================== MODAL: CREATE / EDIT / DEACTIVATE DEPARTMENT ====================
 
   const openCreateDeptModal = () => {
     if (!canManageUsers) {
@@ -269,10 +274,56 @@ export default function DepartmentsPage({ initialView = 'departments' }) {
       })
       return
     }
-    setDeptForm({ code: '', name: '', description: '' })
+    setEditingDept(null)
+    setDeptForm({ code: '', name: '', description: '', isActive: true })
     setDeptTouched({ code: false, name: false })
     setDeptError('')
     setDeptModalOpen(true)
+  }
+
+  const openEditDeptModal = (dept) => {
+    if (!canManageUsers) return
+    setEditingDept(dept)
+    setDeptForm({
+      code: dept.code || '',
+      name: dept.name || '',
+      description: dept.description || '',
+      isActive: dept.isActive !== false,
+    })
+    setDeptTouched({ code: false, name: false })
+    setDeptError('')
+    setDeptModalOpen(true)
+  }
+
+  const handleToggleDepartmentActive = async (dept) => {
+    if (!canManageUsers) return
+    const nextActive = dept.isActive === false
+    const promptMsg = nextActive
+      ? `"${dept.code} — ${dept.name}" struktur bölməsini yenidən aktivləşdirmək istəyirsiniz?`
+      : `"${dept.code} — ${dept.name}" struktur bölməsini deaktiv etmək istəyirsiniz?`
+    if (!window.confirm(promptMsg)) return
+
+    setTogglingDeptId(dept.id)
+    setPageFeedback({ type: '', text: '' })
+    try {
+      const res = await toggleAdminDepartmentStatus(dept.id, nextActive)
+      await refreshDepartmentsAndRoles()
+      setPageFeedback({
+        type: 'success',
+        text:
+          res.message ||
+          (nextActive
+            ? `"${dept.code} — ${dept.name}" aktivləşdirildi.`
+            : `"${dept.code} — ${dept.name}" deaktiv edildi.`),
+      })
+    } catch (err) {
+      setPageFeedback({
+        type: 'error',
+        text: err.response?.data?.message || 'Bölmə statusu yenilənərkən xəta baş verdi.',
+      })
+    } finally {
+      setTogglingDeptId(null)
+    }
   }
 
   const deptCodeErr =
@@ -280,7 +331,7 @@ export default function DepartmentsPage({ initialView = 'departments' }) {
   const deptNameErr =
     deptTouched.name && !deptForm.name.trim() ? 'Bölmə adı daxil edilməlidir.' : ''
 
-  const handleCreateDepartment = async (e) => {
+  const handleSaveDepartment = async (e) => {
     e.preventDefault()
     setDeptTouched({ code: true, name: true })
     setDeptError('')
@@ -292,21 +343,39 @@ export default function DepartmentsPage({ initialView = 'departments' }) {
 
     setDeptSubmitting(true)
     try {
-      const created = await createAdminDepartment({
+      const payload = {
         code: deptForm.code.trim().toUpperCase(),
         name: deptForm.name.trim(),
         description: deptForm.description.trim() || null,
-        isActive: true,
-      })
-      await refreshDepartmentsAndRoles()
-      setDeptModalOpen(false)
-      setActiveView('departments')
-      setPageFeedback({
-        type: 'success',
-        text: `"${created.code} — ${created.name}" yeni struktur bölməsi uğurla əlavə edildi.`,
-      })
+        isActive: deptForm.isActive,
+      }
+
+      if (editingDept) {
+        const updated = await updateAdminDepartment(editingDept.id, payload)
+        await refreshDepartmentsAndRoles()
+        setDeptModalOpen(false)
+        setEditingDept(null)
+        setPageFeedback({
+          type: 'success',
+          text: `"${updated.code} — ${updated.name}" struktur bölməsi uğurla yeniləndi.`,
+        })
+      } else {
+        const created = await createAdminDepartment({ ...payload, isActive: true })
+        await refreshDepartmentsAndRoles()
+        setDeptModalOpen(false)
+        setActiveView('departments')
+        setPageFeedback({
+          type: 'success',
+          text: `"${created.code} — ${created.name}" yeni struktur bölməsi uğurla əlavə edildi.`,
+        })
+      }
     } catch (err) {
-      setDeptError(err.response?.data?.message || 'Struktur bölməsi yaradılarkən xəta baş verdi.')
+      setDeptError(
+        err.response?.data?.message ||
+          (editingDept
+            ? 'Struktur bölməsi yenilənərkən xəta baş verdi.'
+            : 'Struktur bölməsi yaradılarkən xəta baş verdi.')
+      )
     } finally {
       setDeptSubmitting(false)
     }
@@ -646,65 +715,131 @@ export default function DepartmentsPage({ initialView = 'departments' }) {
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {filteredDepartments.map((dept) => (
-            <div
-              key={dept.id}
-              role="button"
-              tabIndex={0}
-              onClick={() => openDepartmentMembers(dept)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault()
-                  openDepartmentMembers(dept)
-                }
-              }}
-              className="group flex cursor-pointer flex-col justify-between rounded-2xl border border-slate-200 bg-white p-5 shadow-xs transition hover:border-dgk-accent/60 hover:shadow-md focus:ring-2 focus:ring-dgk-accent/30 focus:outline-none"
-            >
-              <div>
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-dgk-navy/10 text-dgk-navy transition group-hover:bg-dgk-navy group-hover:text-white">
-                      <Building2 className="h-5 w-5" />
+          {filteredDepartments.map((dept) => {
+            const isInactive = dept.isActive === false
+            const isOwnDept = currentUser?.departmentId === dept.id
+
+            return (
+              <div
+                key={dept.id}
+                role="button"
+                tabIndex={0}
+                onClick={() => openDepartmentMembers(dept)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    openDepartmentMembers(dept)
+                  }
+                }}
+                className={`group flex cursor-pointer flex-col justify-between rounded-2xl border p-5 shadow-xs transition hover:border-dgk-accent/60 hover:shadow-md focus:ring-2 focus:ring-dgk-accent/30 focus:outline-none ${
+                  isInactive
+                    ? 'border-slate-200 bg-slate-50/80 opacity-80'
+                    : 'border-slate-200 bg-white'
+                }`}
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div
+                        className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition ${
+                          isInactive
+                            ? 'bg-slate-200 text-slate-500'
+                            : 'bg-dgk-navy/10 text-dgk-navy group-hover:bg-dgk-navy group-hover:text-white'
+                        }`}
+                      >
+                        <Building2 className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="inline-block rounded-md bg-dgk-gold/20 px-2 py-0.5 font-mono text-xs font-bold text-dgk-navy">
+                            {dept.code}
+                          </span>
+                          {isInactive && (
+                            <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-bold text-rose-700">
+                              Deaktiv
+                            </span>
+                          )}
+                        </div>
+                        <h3 className="mt-1 text-sm font-bold text-slate-900 group-hover:text-dgk-navy">
+                          {dept.name}
+                        </h3>
+                      </div>
                     </div>
-                    <div>
-                      <span className="inline-block rounded-md bg-dgk-gold/20 px-2 py-0.5 font-mono text-xs font-bold text-dgk-navy">
-                        {dept.code}
-                      </span>
-                      <h3 className="mt-1 text-sm font-bold text-slate-900 group-hover:text-dgk-navy">
-                        {dept.name}
-                      </h3>
-                    </div>
+
+                    <span
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700 transition group-hover:bg-dgk-navy/10 group-hover:text-dgk-navy"
+                      title="Bölmə əməkdaşlarını göstər"
+                    >
+                      <Users className="h-3.5 w-3.5" />
+                      {dept.userCount} əməkdaş
+                    </span>
                   </div>
 
-                  <span
-                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700 transition group-hover:bg-dgk-navy/10 group-hover:text-dgk-navy"
-                    title="Bölmə əməkdaşlarını göstər"
-                  >
-                    <Users className="h-3.5 w-3.5" />
-                    {dept.userCount} əməkdaş
-                  </span>
+                  {dept.description && (
+                    <p className="mt-3 text-xs leading-relaxed text-slate-500">
+                      {dept.description}
+                    </p>
+                  )}
                 </div>
 
-                {dept.description && (
-                  <p className="mt-3 text-xs leading-relaxed text-slate-500">
-                    {dept.description}
-                  </p>
-                )}
-              </div>
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-3 text-xs">
+                  <span className="text-slate-400">
+                    {isInactive
+                      ? 'Deaktiv struktur bölməsi'
+                      : typeof dept.activeUserCount === 'number'
+                        ? `${dept.activeUserCount} aktiv əməkdaş`
+                        : 'Aktiv struktur bölməsi'}
+                  </span>
 
-              <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 text-xs">
-                <span className="text-slate-400">
-                  {typeof dept.activeUserCount === 'number'
-                    ? `${dept.activeUserCount} aktiv əməkdaş`
-                    : 'Aktiv struktur bölməsi'}
-                </span>
-                <span className="inline-flex items-center gap-1 font-semibold text-dgk-navy transition group-hover:translate-x-0.5">
-                  Əməkdaşlara bax
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </span>
+                  <div className="flex items-center gap-2">
+                    {canManageUsers && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            openEditDeptModal(dept)
+                          }}
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 transition hover:border-dgk-accent hover:text-dgk-navy"
+                          title="Struktur bölməsini redaktə et"
+                        >
+                          <Edit3 className="h-3 w-3" />
+                          Redaktə
+                        </button>
+                        {!(isOwnDept && !isInactive) && (
+                          <button
+                            type="button"
+                            disabled={togglingDeptId === dept.id}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              handleToggleDepartmentActive(dept)
+                            }}
+                            className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition disabled:opacity-50 ${
+                              isInactive
+                                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                            }`}
+                            title={isInactive ? 'Bölməni aktivləşdir' : 'Bölməni deaktiv et'}
+                          >
+                            <Power className="h-3 w-3" />
+                            {togglingDeptId === dept.id
+                              ? '...'
+                              : isInactive
+                                ? 'Aktivləşdir'
+                                : 'Deaktiv et'}
+                          </button>
+                        )}
+                      </>
+                    )}
+                    <span className="inline-flex items-center gap-1 font-semibold text-dgk-navy transition group-hover:translate-x-0.5">
+                      Əməkdaşlar
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </span>
+                  </div>
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       )}
 
@@ -991,8 +1126,14 @@ export default function DepartmentsPage({ initialView = 'departments' }) {
                   <Building2 className="h-4.5 w-4.5" />
                 </div>
                 <div>
-                  <h2 className="text-sm font-bold text-slate-900">Yeni struktur bölməsi</h2>
-                  <p className="text-xs text-slate-500">DGK strukturuna yeni idarə və ya şöbə əlavə et</p>
+                  <h2 className="text-sm font-bold text-slate-900">
+                    {editingDept ? 'Struktur bölməsini redaktə et' : 'Yeni struktur bölməsi'}
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    {editingDept
+                      ? `${editingDept.code} — məlumatları və statusu yenilə`
+                      : 'DGK strukturuna yeni idarə və ya şöbə əlavə et'}
+                  </p>
                 </div>
               </div>
               <button
@@ -1004,7 +1145,7 @@ export default function DepartmentsPage({ initialView = 'departments' }) {
               </button>
             </div>
 
-            <form noValidate onSubmit={handleCreateDepartment} className="space-y-4 p-5">
+            <form noValidate onSubmit={handleSaveDepartment} className="space-y-4 p-5">
               {deptError && (
                 <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-medium text-rose-700">
                   <AlertCircle className="h-4 w-4 shrink-0" />
@@ -1069,6 +1210,21 @@ export default function DepartmentsPage({ initialView = 'departments' }) {
                 />
               </div>
 
+              {editingDept && (
+                <label className="flex cursor-pointer items-center justify-between rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs">
+                  <span className="font-semibold text-slate-700">Bölmə aktivdir</span>
+                  <input
+                    type="checkbox"
+                    checked={deptForm.isActive}
+                    disabled={currentUser?.departmentId === editingDept.id && deptForm.isActive}
+                    onChange={(e) =>
+                      setDeptForm((prev) => ({ ...prev, isActive: e.target.checked }))
+                    }
+                    className="h-4 w-4 rounded border-slate-300 text-dgk-navy focus:ring-dgk-accent"
+                  />
+                </label>
+              )}
+
               <div className="flex items-center justify-end gap-2 border-t border-slate-100 pt-3">
                 <button
                   type="button"
@@ -1083,8 +1239,12 @@ export default function DepartmentsPage({ initialView = 'departments' }) {
                   disabled={deptSubmitting}
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-dgk-navy px-4 py-2 text-xs font-semibold text-white hover:bg-dgk-blue disabled:opacity-60"
                 >
-                  <Plus className="h-4 w-4" />
-                  {deptSubmitting ? 'Əlavə edilir...' : 'Əlavə et'}
+                  {editingDept ? <Check className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
+                  {deptSubmitting
+                    ? 'Saxlanılır...'
+                    : editingDept
+                      ? 'Yadda saxla'
+                      : 'Əlavə et'}
                 </button>
               </div>
             </form>

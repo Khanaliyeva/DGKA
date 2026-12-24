@@ -23,18 +23,34 @@ public class DepartmentsController : ControllerBase
     [HttpGet]
     [AllowAnonymous]
     [ProducesResponseType(typeof(IReadOnlyList<DepartmentDto>), StatusCodes.Status200OK)]
-    public async Task<ActionResult<IReadOnlyList<DepartmentDto>>> GetAll(CancellationToken cancellationToken)
+    public async Task<ActionResult<IReadOnlyList<DepartmentDto>>> GetAll(
+        [FromQuery] bool includeInactive = false,
+        CancellationToken cancellationToken = default)
     {
-        var departments = await _db.Departments
-            .AsNoTracking()
-            .Where(d => d.IsActive)
-            .OrderBy(d => d.Id)
+        var canIncludeInactive =
+            includeInactive &&
+            User.Identity?.IsAuthenticated == true &&
+            (User.IsInRole("Admin") ||
+             User.Claims.Any(c =>
+                 string.Equals(c.Type, "permission", StringComparison.OrdinalIgnoreCase) &&
+                 string.Equals(c.Value, "ManageUsers", StringComparison.OrdinalIgnoreCase)));
+
+        var query = _db.Departments.AsNoTracking();
+        if (!canIncludeInactive)
+        {
+            query = query.Where(d => d.IsActive);
+        }
+
+        var departments = await query
+            .OrderByDescending(d => d.IsActive)
+            .ThenBy(d => d.Id)
             .Select(d => new DepartmentDto
             {
                 Id = d.Id,
                 Code = d.Code,
                 Name = d.Name,
                 Description = d.Description,
+                IsActive = d.IsActive,
                 UserCount = d.Users.Count,
                 ActiveUserCount = d.Users.Count(u => u.IsActive)
             })
@@ -58,6 +74,7 @@ public class DepartmentsController : ControllerBase
                 Code = d.Code,
                 Name = d.Name,
                 Description = d.Description,
+                IsActive = d.IsActive,
                 UserCount = d.Users.Count,
                 ActiveUserCount = d.Users.Count(u => u.IsActive)
             })

@@ -91,10 +91,11 @@ export default function DocumentFormPage() {
     registrationDate: TODAY_ISO,
     senderDepartmentId: String(user?.departmentId || 2),
     receiverDepartmentId: '1',
+    customReceiverDepartment: '',
     externalSender: '',
     externalReceiver: '',
     assignedToUserId: '',
-    assignedActionType: '',
+    assignedActionType: 'Razılıq',
     dueDate: '',
     securityRestricted: false,
     changeNote: '',
@@ -102,7 +103,6 @@ export default function DocumentFormPage() {
 
   const [existingRegNumber, setExistingRegNumber] = useState('')
   const [existingVersion, setExistingVersion] = useState(1)
-  const [finalStepStatus, setFinalStepStatus] = useState('')
 
   // Confirmed multi-stage workflow steps + new-step entry bar + inline edit state
   const [workflowSteps, setWorkflowSteps] = useState([])
@@ -158,25 +158,19 @@ export default function DocumentFormPage() {
           setExistingVersion(doc.currentVersion)
 
           const orderedSteps = existingSteps || []
-          const lastStep = orderedSteps.length > 0 ? orderedSteps[orderedSteps.length - 1] : null
-          const lastIsFinalAssignee = Boolean(
-            lastStep &&
-              ((doc.assignedToUserId && lastStep.approverUserId === doc.assignedToUserId) ||
-                lastStep.stepTitle === 'Yekun məsul şəxs')
-          )
-          const intermediateSteps = lastIsFinalAssignee ? orderedSteps.slice(0, -1) : orderedSteps
-          const resolvedFinalUserId = lastIsFinalAssignee
-            ? String(lastStep.approverUserId)
+          const matchedFinalStep =
+            orderedSteps.find(
+              (s) =>
+                (doc.assignedToUserId && s.approverUserId === doc.assignedToUserId) ||
+                s.stepTitle === 'Yekun məsul şəxs'
+            ) || null
+          const resolvedFinalUserId = matchedFinalStep
+            ? String(matchedFinalStep.approverUserId)
             : doc.assignedToUserId
               ? String(doc.assignedToUserId)
               : ''
-          const resolvedFinalAction = lastIsFinalAssignee
-            ? lastStep.actionType || 'Razılıq'
-            : resolvedFinalUserId
-              ? 'Razılıq'
-              : ''
+          const resolvedFinalAction = 'Razılıq'
 
-          setFinalStepStatus(lastIsFinalAssignee ? lastStep.status || '' : '')
           setForm({
             title: doc.title || '',
             description: doc.description || '',
@@ -192,6 +186,11 @@ export default function DocumentFormPage() {
               : TODAY_ISO,
             senderDepartmentId: String(doc.senderDepartmentId || ''),
             receiverDepartmentId: String(doc.receiverDepartmentId || ''),
+            customReceiverDepartment:
+              doc.customReceiverDepartment ||
+              (doc.direction === 'Çıxan' && doc.receiverDepartmentName
+                ? `${doc.receiverDepartmentCode} — ${doc.receiverDepartmentName}`
+                : ''),
             externalSender: doc.externalSender || '',
             externalReceiver: doc.externalReceiver || '',
             assignedToUserId: resolvedFinalUserId,
@@ -201,12 +200,16 @@ export default function DocumentFormPage() {
             changeNote: '',
           })
           setWorkflowSteps(
-            intermediateSteps.map((s) => ({
-              stepTitle: s.stepTitle || '',
-              actionType: s.actionType || 'Razılıq',
-              approverUserId: s.approverUserId ? String(s.approverUserId) : '',
-              status: s.status || '',
-            }))
+            orderedSteps.map((s) => {
+              const isFinal = Boolean(matchedFinalStep && s.id === matchedFinalStep.id)
+              return {
+                stepTitle: s.stepTitle || '',
+                actionType: isFinal ? 'Razılıq' : s.actionType || 'Razılıq',
+                approverUserId: s.approverUserId ? String(s.approverUserId) : '',
+                status: s.status || '',
+                isFinalAssignee: isFinal,
+              }
+            })
           )
           setWorkflowDirty(false)
         } else if (meta.departments?.length > 0) {
@@ -261,7 +264,7 @@ export default function DocumentFormPage() {
     }
     if (form.assignedToUserId && String(newStep.approverUserId) === String(form.assignedToUserId)) {
       setStepEntryError(
-        'Yekun məsul şəxs artıq marşrutun sonuncu mərhələsindədir; ara mərhələ kimi təkrar seçilə bilməz.'
+        'Yekun məsul şəxs artıq marşrutda mövcuddur; təkrar seçilə bilməz.'
       )
       return
     }
@@ -273,6 +276,7 @@ export default function DocumentFormPage() {
         actionType: newStep.actionType,
         approverUserId: newStep.approverUserId,
         status: '',
+        isFinalAssignee: false,
       },
     ])
     setWorkflowDirty(true)
@@ -296,8 +300,12 @@ export default function DocumentFormPage() {
   }
 
   const handleRemoveWorkflowStep = (idx) => {
+    const removed = workflowSteps[idx]
     setEditingStepIdx(null)
     setWorkflowSteps((prev) => prev.filter((_, i) => i !== idx))
+    if (removed?.isFinalAssignee) {
+      setForm((prev) => ({ ...prev, assignedToUserId: '' }))
+    }
     setWorkflowDirty(true)
   }
 
@@ -323,13 +331,24 @@ export default function DocumentFormPage() {
       setStepEntryError('Redaktə edilən mərhələ üçün məsul əməkdaş seçilməlidir.')
       return
     }
+    const editingTarget = workflowSteps[editingStepIdx]
     if (
+      !editingTarget?.isFinalAssignee &&
       form.assignedToUserId &&
       String(editingStepDraft.approverUserId) === String(form.assignedToUserId)
     ) {
       setStepEntryError(
-        'Yekun məsul şəxs artıq marşrutun sonuncu mərhələsindədir; ara mərhələ kimi təkrar seçilə bilməz.'
+        'Yekun məsul şəxs artıq marşrutda mövcuddur; təkrar seçilə bilməz.'
       )
+      return
+    }
+    if (
+      editingTarget?.isFinalAssignee &&
+      workflowSteps.some(
+        (s, i) => i !== editingStepIdx && String(s.approverUserId) === String(editingStepDraft.approverUserId)
+      )
+    ) {
+      setStepEntryError('Seçdiyiniz əməkdaş artıq başqa mərhələdə mövcuddur.')
       return
     }
     setWorkflowSteps((prev) =>
@@ -338,12 +357,19 @@ export default function DocumentFormPage() {
           ? {
               ...step,
               stepTitle: editingStepDraft.stepTitle.trim(),
-              actionType: editingStepDraft.actionType,
+              actionType: step.isFinalAssignee ? 'Razılıq' : editingStepDraft.actionType,
               approverUserId: editingStepDraft.approverUserId,
             }
           : step
       )
     )
+    if (editingTarget?.isFinalAssignee) {
+      setForm((prev) => ({
+        ...prev,
+        assignedToUserId: editingStepDraft.approverUserId,
+        assignedActionType: 'Razılıq',
+      }))
+    }
     setWorkflowDirty(true)
     setEditingStepIdx(null)
   }
@@ -405,7 +431,29 @@ export default function DocumentFormPage() {
       setError('Sənədin məzmunu / tam mətni daxil edilməlidir.')
       return
     }
-    if (!form.senderDepartmentId || !form.receiverDepartmentId) {
+    if (form.direction === 'Daxil olan') {
+      if (!form.externalSender.trim()) {
+        setError('Daxil olan sənəd üçün xarici göndərən qurum / şəxs daxil edilməlidir.')
+        return
+      }
+      if (!form.receiverDepartmentId) {
+        setError('Alan struktur bölməsi seçilməlidir.')
+        return
+      }
+    } else if (form.direction === 'Çıxan') {
+      if (!form.senderDepartmentId) {
+        setError('Göndərən struktur bölməsi seçilməlidir.')
+        return
+      }
+      if (!form.customReceiverDepartment.trim()) {
+        setError('Çıxan sənəd üçün alan struktur bölməsi daxil edilməlidir.')
+        return
+      }
+      if (!form.externalReceiver.trim()) {
+        setError('Çıxan sənəd üçün xarici alıcı qurum / şəxs daxil edilməlidir.')
+        return
+      }
+    } else if (!form.senderDepartmentId || !form.receiverDepartmentId) {
       setError('Göndərən və alan struktur bölmələri seçilməlidir.')
       return
     }
@@ -427,10 +475,11 @@ export default function DocumentFormPage() {
     }
     if (
       form.assignedToUserId &&
-      workflowSteps.some((s) => String(s.approverUserId) === String(form.assignedToUserId))
+      workflowSteps.filter((s) => String(s.approverUserId) === String(form.assignedToUserId))
+        .length > 1
     ) {
       setError(
-        'Yekun məsul şəxs ara mərhələlərdə təkrar seçilə bilməz. Zəhmət olmasa təkrarlanan mərhələni dəyişdirin.'
+        'Yekun məsul şəxs marşrutda birdən çox mərhələdə təkrar seçilə bilməz.'
       )
       return
     }
@@ -445,6 +494,26 @@ export default function DocumentFormPage() {
       stageNumber: idx + 1,
     }))
 
+    const matchedOutgoingDept =
+      form.direction === 'Çıxan' && form.customReceiverDepartment.trim()
+        ? (metadata.departments || []).find((d) => {
+            const val = form.customReceiverDepartment.trim().toLowerCase()
+            return (
+              d.code.toLowerCase() === val ||
+              d.name.toLowerCase() === val ||
+              `${d.code} — ${d.name}`.toLowerCase() === val ||
+              `${d.code} - ${d.name}`.toLowerCase() === val
+            )
+          })
+        : null
+
+    const resolvedReceiverDeptId =
+      form.direction === 'Çıxan'
+        ? matchedOutgoingDept?.id ||
+          Number(form.receiverDepartmentId) ||
+          Number(form.senderDepartmentId)
+        : Number(form.receiverDepartmentId)
+
     const payload = {
       title: form.title.trim(),
       description: form.description.trim() || null,
@@ -456,12 +525,17 @@ export default function DocumentFormPage() {
       status: form.status,
       priority: form.priority,
       registrationDate: form.registrationDate ? new Date(form.registrationDate).toISOString() : null,
-      senderDepartmentId: Number(form.senderDepartmentId),
-      receiverDepartmentId: Number(form.receiverDepartmentId),
-      externalSender: form.externalSender.trim() || null,
-      externalReceiver: form.externalReceiver.trim() || null,
+      senderDepartmentId:
+        form.direction === 'Daxil olan'
+          ? Number(form.receiverDepartmentId)
+          : Number(form.senderDepartmentId),
+      receiverDepartmentId: resolvedReceiverDeptId,
+      customReceiverDepartment:
+        form.direction === 'Çıxan' ? form.customReceiverDepartment.trim() || null : null,
+      externalSender: form.direction === 'Daxil olan' ? form.externalSender.trim() || null : null,
+      externalReceiver: form.direction === 'Çıxan' ? form.externalReceiver.trim() || null : null,
       assignedToUserId: form.assignedToUserId ? Number(form.assignedToUserId) : null,
-      assignedActionType: form.assignedToUserId ? form.assignedActionType || 'Razılıq' : null,
+      assignedActionType: form.assignedToUserId ? 'Razılıq' : null,
       dueDate: form.dueDate ? new Date(form.dueDate).toISOString() : null,
       securityRestricted: Boolean(form.securityRestricted || form.priority === 'Məxfi'),
       ...(!isEdit && mappedWorkflowSteps.length > 0
@@ -551,7 +625,9 @@ export default function DocumentFormPage() {
   const finalAssigneeUser = form.assignedToUserId
     ? usersById.get(String(form.assignedToUserId))
     : null
-  const totalRouteStepCount = workflowSteps.length + (form.assignedToUserId ? 1 : 0)
+  const hasFinalStepInList = workflowSteps.some((s) => s.isFinalAssignee)
+  const totalRouteStepCount =
+    workflowSteps.length + (form.assignedToUserId && !hasFinalStepInList ? 1 : 0)
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -732,82 +808,126 @@ export default function DocumentFormPage() {
           </div>
         </div>
 
-        {/* Row 3: Sender & Receiver Departments */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-              Göndərən struktur bölməsi <span className="text-rose-500">*</span>
-            </label>
-            <select
-              value={form.senderDepartmentId}
-              onChange={handleChange('senderDepartmentId')}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
-            >
-              {(metadata.departments || []).map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.code} — {d.name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-              Alan struktur bölməsi <span className="text-rose-500">*</span>
-            </label>
-            <select
-              value={form.receiverDepartmentId}
-              onChange={handleChange('receiverDepartmentId')}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
-            >
-              {(metadata.departments || []).map((d) => (
-                <option key={d.id} value={d.id}>
-                  {d.code} — {d.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {/* External sender / receiver when Incoming or Outgoing */}
-        {(form.direction === 'Daxil olan' || form.direction === 'Çıxan') && (
+        {/* Row 3: Direction-aware Sender & Receiver Departments */}
+        {form.direction === 'Daxil olan' ? (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            {form.direction === 'Daxil olan' && (
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                Xarici göndərən qurum / şəxs <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="text"
+                value={form.externalSender}
+                onChange={handleChange('externalSender')}
+                placeholder="Məs: Azərbaycan Respublikasının Maliyyə Nazirliyi"
+                className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
+              />
+              <p className="mt-1 text-[11px] text-slate-500">
+                Daxil olan sənəddə əsas göndərən mənbə xarici qurum və ya fiziki şəxsdir.
+              </p>
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                Alan struktur bölməsi <span className="text-rose-500">*</span>
+              </label>
+              <select
+                value={form.receiverDepartmentId}
+                onChange={handleChange('receiverDepartmentId')}
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
+              >
+                {(metadata.departments || []).map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.code} — {d.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  Xarici göndərən qurum / şəxs
+                  Göndərən struktur bölməsi <span className="text-rose-500">*</span>
                 </label>
-                <input
-                  type="text"
-                  value={form.externalSender}
-                  onChange={handleChange('externalSender')}
-                  placeholder="Məs: Azərbaycan Respublikasının Maliyyə Nazirliyi"
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
-                />
+                <select
+                  value={form.senderDepartmentId}
+                  onChange={handleChange('senderDepartmentId')}
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
+                >
+                  {(metadata.departments || []).map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.code} — {d.name}
+                    </option>
+                  ))}
+                </select>
               </div>
-            )}
+
+              <div>
+                <label className="mb-1.5 block text-xs font-semibold text-slate-700">
+                  Alan struktur bölməsi <span className="text-rose-500">*</span>
+                </label>
+                {form.direction === 'Çıxan' ? (
+                  <>
+                    <input
+                      type="text"
+                      list="dgk-receiver-departments-list"
+                      maxLength={250}
+                      value={form.customReceiverDepartment}
+                      onChange={handleChange('customReceiverDepartment')}
+                      placeholder="Alan struktur bölməsinin adını yazın və ya siyahıdan seçin"
+                      className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
+                    />
+                    <datalist id="dgk-receiver-departments-list">
+                      {(metadata.departments || []).map((d) => (
+                        <option key={d.id} value={`${d.code} — ${d.name}`} />
+                      ))}
+                    </datalist>
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      Çıxan sənəd üçün alan struktur bölməsini sərbəst yaza və ya mövcud bölmələrdən
+                      seçə bilərsiniz.
+                    </p>
+                  </>
+                ) : (
+                  <select
+                    value={form.receiverDepartmentId}
+                    onChange={handleChange('receiverDepartmentId')}
+                    className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
+                  >
+                    {(metadata.departments || []).map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.code} — {d.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            </div>
+
             {form.direction === 'Çıxan' && (
               <div>
                 <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-                  Xarici alıcı qurum / şəxs
+                  Xarici alıcı qurum / şəxs / əlaqələndirici{' '}
+                  <span className="text-rose-500">*</span>
                 </label>
                 <input
                   type="text"
                   value={form.externalReceiver}
                   onChange={handleChange('externalReceiver')}
-                  placeholder="Məs: Sahibkarlıq subyekti / Dövlət qurumu"
-                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
+                  placeholder="Məs: İqtisadiyyat Nazirliyi / Sahibkarlıq subyekti / Əlaqələndirici şəxs"
+                  className="h-11 w-full rounded-xl border border-slate-300 px-3.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
                 />
               </div>
             )}
-          </div>
+          </>
         )}
 
-        {/* Final Responsible Person + Action Type + Multi-Stage Workflow Builder (Create & Edit) */}
+        {/* Final Responsible Person + Auto-filled Role/Position + Action Type + Multi-Stage Workflow Builder */}
         <div className="space-y-4">
           <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
             <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-12">
-              <div className={form.assignedToUserId ? 'sm:col-span-5' : 'sm:col-span-12'}>
+              <div className="sm:col-span-5">
                 <label className="mb-1.5 block truncate text-xs font-semibold text-slate-700">
                   Yekun məsul şəxs
                 </label>
@@ -819,10 +939,12 @@ export default function DocumentFormPage() {
                     setStepEntryError('')
                     if (
                       nextUserId &&
-                      workflowSteps.some((s) => String(s.approverUserId) === String(nextUserId))
+                      workflowSteps.some(
+                        (s) => !s.isFinalAssignee && String(s.approverUserId) === String(nextUserId)
+                      )
                     ) {
                       setStepEntryError(
-                        'Seçdiyiniz əməkdaş artıq ara mərhələdə mövcuddur. Yekun məsul şəxs seçmək üçün əvvəlcə onu ara mərhələdən çıxarın.'
+                        'Seçdiyiniz əməkdaş artıq marşrutun başqa mərhələsində mövcuddur. Yekun məsul şəxs seçmək üçün əvvəlcə onu digər mərhələdən çıxarın.'
                       )
                       return
                     }
@@ -832,11 +954,38 @@ export default function DocumentFormPage() {
                     ) {
                       setNewStep((p) => ({ ...p, approverUserId: '' }))
                     }
+                    const nextAction = 'Razılıq'
                     setForm((prev) => ({
                       ...prev,
                       assignedToUserId: nextUserId,
-                      assignedActionType: nextUserId ? prev.assignedActionType || 'Razılıq' : '',
+                      assignedActionType: nextAction,
                     }))
+                    setWorkflowSteps((prev) => {
+                      const existingFinalIdx = prev.findIndex((s) => s.isFinalAssignee)
+                      if (!nextUserId) {
+                        return existingFinalIdx >= 0
+                          ? prev.filter((_, i) => i !== existingFinalIdx)
+                          : prev
+                      }
+                      if (existingFinalIdx >= 0) {
+                        return prev.map((s, i) =>
+                          i === existingFinalIdx
+                            ? { ...s, approverUserId: nextUserId, actionType: nextAction }
+                            : s
+                        )
+                      }
+                      return [
+                        ...prev,
+                        {
+                          stepTitle: 'Yekun məsul şəxs',
+                          actionType: nextAction,
+                          approverUserId: nextUserId,
+                          status: '',
+                          isFinalAssignee: true,
+                        },
+                      ]
+                    })
+                    setWorkflowDirty(true)
                   }}
                   className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
                 >
@@ -849,51 +998,44 @@ export default function DocumentFormPage() {
                 </select>
               </div>
 
-              {form.assignedToUserId && (
-                <>
-                  <div className="sm:col-span-3">
-                    <label className="mb-1.5 block truncate text-xs font-semibold text-slate-700">
-                      Vəzifə
-                    </label>
-                    <div
-                      aria-label="Yekun məsul şəxsin vəzifəsi"
-                      className="flex h-11 w-full items-center truncate rounded-xl border border-slate-200 bg-white/80 px-3 text-xs font-semibold text-slate-700"
-                      title={
-                        finalAssigneeUser
-                          ? `${finalAssigneeUser.role} • ${finalAssigneeUser.departmentCode}`
-                          : ''
-                      }
-                    >
-                      <span className="truncate">
-                        {finalAssigneeUser
-                          ? `${finalAssigneeUser.role} • ${finalAssigneeUser.departmentCode}`
-                          : '—'}
-                      </span>
-                    </div>
-                  </div>
+              <div className="sm:col-span-3">
+                <label className="mb-1.5 block truncate text-xs font-semibold text-slate-700">
+                  Vəzifə
+                </label>
+                <div
+                  aria-label="Yekun məsul şəxsin vəzifəsi"
+                  className="flex h-11 w-full items-center truncate rounded-xl border border-slate-200 bg-white/80 px-3 text-xs font-semibold text-slate-700"
+                  title={
+                    finalAssigneeUser
+                      ? `${finalAssigneeUser.role} • ${finalAssigneeUser.departmentCode}`
+                      : ''
+                  }
+                >
+                  <span className="truncate">
+                    {finalAssigneeUser
+                      ? `${finalAssigneeUser.role} • ${finalAssigneeUser.departmentCode}`
+                      : '—'}
+                  </span>
+                </div>
+              </div>
 
-                  <div className="sm:col-span-4">
-                    <label className="mb-1.5 block truncate text-xs font-semibold text-slate-700">
-                      Yekun əməliyyat növü
-                    </label>
-                    <select
-                      aria-label="Yekun əməliyyat növü"
-                      value={form.assignedActionType || 'Razılıq'}
-                      onChange={handleChange('assignedActionType')}
-                      className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
-                    >
-                      {WORKFLOW_ACTION_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                </>
-              )}
+              <div className="sm:col-span-4">
+                <label className="mb-1.5 block truncate text-xs font-semibold text-slate-700">
+                  Əməliyyat növü
+                </label>
+                <div
+                  aria-label="Yekun məsul şəxs üçün əməliyyat növü"
+                  className="flex h-11 w-full items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50/80 px-3 text-xs font-bold text-amber-950"
+                >
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+                  <span className="truncate">Razılıq (Məcburi • E-İmza)</span>
+                </div>
+              </div>
             </div>
             <p className="mt-2 text-[11px] text-slate-500">
-              Marşrutun sonuncu yekun mərhələsi kimi əlavə olunur (ixtiyari).
+              Yekun məsul şəxs üçün əməliyyat növü mütləq &ldquo;Razılıq&rdquo;dır (təsdiq zamanı
+              Elektron İmza tələb olunur). Ondan əvvəl və ya sonra əlavə mərhələlər əlavə edib
+              sırasını dəyişə bilərsiniz.
             </p>
           </div>
 
@@ -912,9 +1054,9 @@ export default function DocumentFormPage() {
                 <p className="text-[11px] text-slate-500">
                   {isEdit
                     ? workflowDirty
-                      ? 'Marşrut dəyişdirildi — sənəd yadda saxlandıqda ara mərhələlər və yekun mərhələ birlikdə tətbiq ediləcək.'
-                      : 'Əlavə edilən ara mərhələlər avtomatik Yekun məsul şəxsdən əvvəl yerləşdirilir.'
-                    : 'Aşağıdan əlavə etdiyiniz ara mərhələlər avtomatik Yekun məsul şəxsdən əvvəl icra olunur.'}
+                      ? 'Marşrut dəyişdirildi — sənəd yadda saxlandıqda yeni ardıcıllıq bazaya yazılacaq.'
+                      : 'Mərhələlər göstərilən ardıcıllıqla icra olunur. İstənilən mərhələnin sırasını dəyişə və ya yeni mərhələ əlavə edə bilərsiniz.'
+                    : 'Əlavə etdiyiniz mərhələlər ardıcıllıqla siyahıya düşür; yuxarı/aşağı düymələri ilə Yekun məsul şəxsdən əvvəl və ya sonraya yerləşdirə bilərsiniz.'}
                 </p>
               </div>
             </div>
@@ -997,13 +1139,16 @@ export default function DocumentFormPage() {
               </div>
             )}
 
-            {/* Confirmed Intermediate Steps + Locked Final Responsible Person */}
+            {/* Confirmed Route Steps (Yekun məsul şəxs can be positioned anywhere in the order) */}
             {totalRouteStepCount > 0 && (
               <div className="space-y-2">
                 {workflowSteps.map((step, idx) => {
                   const chosenUser = usersById.get(String(step.approverUserId))
                   const stepCompleted = isCompletedWorkflowStatus(step.status)
                   const isEditingThis = editingStepIdx === idx
+                  const editUserPool = step.isFinalAssignee
+                    ? metadata.users || []
+                    : intermediateUserOptions
 
                   if (isEditingThis) {
                     return (
@@ -1026,19 +1171,26 @@ export default function DocumentFormPage() {
                             />
                           </div>
                           <div className="sm:col-span-3">
-                            <select
-                              value={editingStepDraft.actionType}
-                              onChange={(e) =>
-                                setEditingStepDraft((p) => ({ ...p, actionType: e.target.value }))
-                              }
-                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
-                            >
-                              {WORKFLOW_ACTION_OPTIONS.map((opt) => (
-                                <option key={opt.value} value={opt.value}>
-                                  {opt.label}
-                                </option>
-                              ))}
-                            </select>
+                            {step.isFinalAssignee ? (
+                              <div className="flex h-full items-center gap-1 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-bold text-amber-950">
+                                <Lock className="h-3 w-3 shrink-0 text-amber-700" />
+                                <span className="truncate">Razılıq (Məcburi)</span>
+                              </div>
+                            ) : (
+                              <select
+                                value={editingStepDraft.actionType}
+                                onChange={(e) =>
+                                  setEditingStepDraft((p) => ({ ...p, actionType: e.target.value }))
+                                }
+                                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
+                              >
+                                {WORKFLOW_ACTION_OPTIONS.map((opt) => (
+                                  <option key={opt.value} value={opt.value}>
+                                    {opt.label}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
                           </div>
                           <div className="sm:col-span-5">
                             <select
@@ -1053,7 +1205,7 @@ export default function DocumentFormPage() {
                               className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
                             >
                               <option value="">— Seçin —</option>
-                              {intermediateUserOptions.map((u) => (
+                              {editUserPool.map((u) => (
                                 <option key={u.id} value={u.id}>
                                   {u.fullName} ({u.role})
                                 </option>
@@ -1086,10 +1238,18 @@ export default function DocumentFormPage() {
                   return (
                     <div
                       key={`${step.approverUserId}-${idx}`}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200/80 bg-white px-3 py-2.5"
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5 ${
+                        step.isFinalAssignee
+                          ? 'border-amber-300 bg-amber-50/60'
+                          : 'border-emerald-200/80 bg-white'
+                      }`}
                     >
                       <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-dgk-navy text-[11px] font-bold text-white">
+                        <span
+                          className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold text-white ${
+                            step.isFinalAssignee ? 'bg-amber-600' : 'bg-dgk-navy'
+                          }`}
+                        >
                           {idx + 1}
                         </span>
                         <div>
@@ -1097,9 +1257,14 @@ export default function DocumentFormPage() {
                             <span className="text-xs font-bold text-dgk-navy">
                               {step.stepTitle}
                             </span>
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                            <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 ring-1 ring-slate-200">
                               {step.actionType}
                             </span>
+                            {step.isFinalAssignee && (
+                              <span className="rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                                Yekun məsul şəxs
+                              </span>
+                            )}
                             {step.status && !workflowDirty && (
                               <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 ring-1 ring-sky-200">
                                 {step.status}
@@ -1110,9 +1275,17 @@ export default function DocumentFormPage() {
                             Məsul əməkdaş:{' '}
                             <strong className="text-slate-700">
                               {chosenUser
-                                ? `${chosenUser.fullName} (${chosenUser.role} • ${chosenUser.departmentCode})`
+                                ? `${chosenUser.fullName}`
                                 : `İstifadəçi #${step.approverUserId}`}
                             </strong>
+                            {chosenUser && (
+                              <>
+                                {' • '}Vəzifə:{' '}
+                                <strong className="text-slate-700">
+                                  {chosenUser.role} • {chosenUser.departmentCode}
+                                </strong>
+                              </>
+                            )}
                           </p>
                         </div>
                       </div>
@@ -1122,7 +1295,7 @@ export default function DocumentFormPage() {
                           <button
                             type="button"
                             onClick={() => handleStartEditStep(idx)}
-                            className="cursor-pointer rounded-lg border border-indigo-200 p-1 text-indigo-600 hover:bg-indigo-50"
+                            className="cursor-pointer rounded-lg border border-indigo-200 bg-white p-1 text-indigo-600 hover:bg-indigo-50"
                             title="Mərhələni redaktə et"
                           >
                             <Pencil className="h-3.5 w-3.5" />
@@ -1132,7 +1305,7 @@ export default function DocumentFormPage() {
                           type="button"
                           disabled={idx === 0 || stepCompleted}
                           onClick={() => handleMoveWorkflowStep(idx, -1)}
-                          className="cursor-pointer rounded-lg border border-slate-200 p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                          className="cursor-pointer rounded-lg border border-slate-200 bg-white p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
                           title="Yuxarı qaldır"
                         >
                           <ArrowUp className="h-3.5 w-3.5" />
@@ -1141,7 +1314,7 @@ export default function DocumentFormPage() {
                           type="button"
                           disabled={idx === workflowSteps.length - 1 || stepCompleted}
                           onClick={() => handleMoveWorkflowStep(idx, 1)}
-                          className="cursor-pointer rounded-lg border border-slate-200 p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                          className="cursor-pointer rounded-lg border border-slate-200 bg-white p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
                           title="Aşağı endir"
                         >
                           <ArrowDown className="h-3.5 w-3.5" />
@@ -1150,7 +1323,7 @@ export default function DocumentFormPage() {
                           <button
                             type="button"
                             onClick={() => handleRemoveWorkflowStep(idx)}
-                            className="cursor-pointer rounded-lg border border-rose-200 p-1 text-rose-500 hover:bg-rose-50"
+                            className="cursor-pointer rounded-lg border border-rose-200 bg-white p-1 text-rose-500 hover:bg-rose-50"
                             title="Mərhələni sil"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
@@ -1161,55 +1334,17 @@ export default function DocumentFormPage() {
                   )
                 })}
 
-                {/* Locked Final Responsible Person Row (always placed at the very end) */}
-                {form.assignedToUserId && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50/60 px-3 py-2.5">
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-amber-600 text-[11px] font-bold text-white">
-                        {workflowSteps.length + 1}
-                      </span>
-                      <div>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-xs font-bold text-dgk-navy">Yekun məsul şəxs</span>
-                          <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 ring-1 ring-slate-200">
-                            {form.assignedActionType || 'Razılıq'}
-                          </span>
-                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
-                            <Lock className="h-2.5 w-2.5" />
-                            Yekun mərhələ
-                          </span>
-                          {finalStepStatus && !workflowDirty && (
-                            <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 ring-1 ring-sky-200">
-                              {finalStepStatus}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-600">
-                          Məsul əməkdaş:{' '}
-                          <strong className="text-slate-800">
-                            {finalAssigneeUser
-                              ? finalAssigneeUser.fullName
-                              : `İstifadəçi #${form.assignedToUserId}`}
-                          </strong>
-                          {finalAssigneeUser && (
-                            <>
-                              {' • '}Vəzifə:{' '}
-                              <strong className="text-slate-800">
-                                {finalAssigneeUser.role} • {finalAssigneeUser.departmentCode}
-                              </strong>
-                            </>
-                          )}
-                        </p>
-                        <p className="text-[10px] text-amber-900/80">
-                          {workflowSteps.length > 0
-                            ? 'Bütün ara mərhələlər tamamlandıqdan sonra avtomatik bu şəxsə ötürülür.'
-                            : 'Əlavə ara mərhələ yoxdursa, marşrut birbaşa bu yekun mərhələdən ibarət olacaq.'}
-                        </p>
-                      </div>
-                    </div>
-
-                    <span className="rounded-lg bg-white/80 px-2 py-1 text-[10px] font-semibold text-amber-900 ring-1 ring-amber-200">
-                      Yuxarıdakı sahədən idarə olunur
+                {/* Outgoing External Recipient Destination Indicator */}
+                {form.direction === 'Çıxan' && form.externalReceiver.trim() && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-200 bg-orange-50/70 px-3 py-2 text-xs text-orange-950">
+                    <span>
+                      <strong>Xarici göndəriş ünvanı:</strong> {form.externalReceiver.trim()}
+                      {form.customReceiverDepartment.trim()
+                        ? ` (${form.customReceiverDepartment.trim()})`
+                        : ''}
+                    </span>
+                    <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-orange-800 ring-1 ring-orange-200">
+                      Çıxan sənəd hədəfi
                     </span>
                   </div>
                 )}

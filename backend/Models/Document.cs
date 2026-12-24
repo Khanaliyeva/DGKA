@@ -78,6 +78,18 @@ public class Document
     public Department ReceiverDepartment { get; set; } = null!;
 
     /// <summary>
+    /// Çıxan sənədlərdə əl ilə yazılan alan struktur bölməsi / qurum adı.
+    /// </summary>
+    [MaxLength(250)]
+    public string? CustomReceiverDepartment { get; set; }
+
+    /// <summary>
+    /// Göndərilən / çıxan sənəd üçün əməliyyat növü: Məlumatlandırma, Razılıq, Rəy.
+    /// </summary>
+    [MaxLength(50)]
+    public string? DispatchActionType { get; set; }
+
+    /// <summary>
     /// Daxil olan sənədlərdə xarici göndərən təşkilat / şəxs.
     /// </summary>
     [MaxLength(250)]

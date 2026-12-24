@@ -577,12 +577,21 @@ public class AdminController : ControllerBase
             .Distinct()
             .ToList();
 
-        // Admin always keeps ManageUsers and ManageSystem to prevent accidental lockout
+        // Prevent Admin self-lockout: Read, ManageUsers and ManageSystem must remain enabled for Admin
         if (string.Equals(role.Name, "Admin", StringComparison.OrdinalIgnoreCase))
         {
-            foreach (var p in Permissions.All)
+            var requiredAdminPermissions = new[] { Permissions.Read, Permissions.ManageUsers, Permissions.ManageSystem };
+            var missingRequired = requiredAdminPermissions
+                .Where(req => !validPermissions.Contains(req))
+                .ToList();
+
+            if (missingRequired.Count > 0)
             {
-                if (!validPermissions.Contains(p)) validPermissions.Add(p);
+                return BadRequest(new ApiErrorResponse
+                {
+                    StatusCode = StatusCodes.Status400BadRequest,
+                    Message = $"Admin rolunun sistemdən kilidlənməməsi üçün bu icazələr çıxarıla bilməz: {string.Join(", ", missingRequired)}."
+                });
             }
         }
 
@@ -647,6 +656,7 @@ public class AdminController : ControllerBase
             Code = dept.Code,
             Name = dept.Name,
             Description = dept.Description,
+            IsActive = dept.IsActive,
             UserCount = 0,
             ActiveUserCount = 0
         });
@@ -690,6 +700,28 @@ public class AdminController : ControllerBase
             });
         }
 
+        if (!request.IsActive)
+        {
+            var currentIdRaw = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
+            if (int.TryParse(currentIdRaw, out var currentUserId))
+            {
+                var currentUserDeptId = await _db.Users
+                    .AsNoTracking()
+                    .Where(u => u.Id == currentUserId)
+                    .Select(u => (int?)u.DepartmentId)
+                    .FirstOrDefaultAsync(cancellationToken);
+
+                if (currentUserDeptId == id)
+                {
+                    return BadRequest(new ApiErrorResponse
+                    {
+                        StatusCode = StatusCodes.Status400BadRequest,
+                        Message = "Öz təhkim olunduğunuz struktur bölməsini deaktiv edə bilməzsiniz."
+                    });
+                }
+            }
+        }
+
         dept.Code = code;
         dept.Name = name;
         dept.Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim();
@@ -714,8 +746,68 @@ public class AdminController : ControllerBase
             Code = dept.Code,
             Name = dept.Name,
             Description = dept.Description,
+            IsActive = dept.IsActive,
             UserCount = dept.Users.Count,
             ActiveUserCount = dept.Users.Count(u => u.IsActive)
+        });
+    }
+
+    [HttpPatch("api/admin/departments/{id:int}/status")]
+    [Authorize(Policy = Permissions.ManageUsers)]
+    public async Task<IActionResult> ToggleDepartmentStatus(
+        int id,
+        [FromBody] ToggleDepartmentStatusRequest request,
+        CancellationToken cancellationToken)
+    {
+        var dept = await _db.Departments
+            .Include(d => d.Users)
+            .FirstOrDefaultAsync(d => d.Id == id, cancellationToken);
+
+        if (dept is null)
+        {
+            return NotFound(new ApiErrorResponse { StatusCode = 404, Message = "Struktur bölməsi tapılmadı." });
+        }
+
+        if (!request.IsActive)
+        {
+            var currentIdRaw = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
+            if (int.TryParse(currentIdRaw, out var currentUserId))
+            {
+                var currentUserDeptId = await _db.Users
+                    .AsNoTracking()
+                    .Where(u => u.Id == currentUserId)
+                    .Select(u => (int?)u.DepartmentId)
+                    .FirstOrDefaultAsync(cancellationToken);
+
+                if (currentUserDeptId == id)
+                {
+                    return BadRequest(new ApiErrorResponse
+                    {
+                        StatusCode = StatusCodes.Status400BadRequest,
+                        Message = "Öz təhkim olunduğunuz struktur bölməsini deaktiv edə bilməzsiniz."
+                    });
+                }
+            }
+        }
+
+        dept.IsActive = request.IsActive;
+        await _db.SaveChangesAsync(cancellationToken);
+
+        return Ok(new
+        {
+            message = request.IsActive
+                ? $"\"{dept.Code} — {dept.Name}\" struktur bölməsi yenidən aktivləşdirildi."
+                : $"\"{dept.Code} — {dept.Name}\" struktur bölməsi deaktiv edildi.",
+            department = new DepartmentDto
+            {
+                Id = dept.Id,
+                Code = dept.Code,
+                Name = dept.Name,
+                Description = dept.Description,
+                IsActive = dept.IsActive,
+                UserCount = dept.Users.Count,
+                ActiveUserCount = dept.Users.Count(u => u.IsActive)
+            }
         });
     }
 

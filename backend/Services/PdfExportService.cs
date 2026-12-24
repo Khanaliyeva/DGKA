@@ -76,6 +76,11 @@ public class PdfExportService : IPdfExportService
         _logger = logger;
     }
 
+    public static bool IsConfidential(string? priority, bool securityRestricted) =>
+        securityRestricted ||
+        string.Equals(priority?.Trim(), "Məxfi", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(priority?.Trim(), "Maxfi", StringComparison.OrdinalIgnoreCase);
+
     public string? ResolvePublicBaseUrl()
     {
         var configured = _configuration["QrPdf:PublicBaseUrl"]?.Trim();
@@ -195,6 +200,14 @@ public class PdfExportService : IPdfExportService
         if (document is null)
         {
             return new ServiceResult<PdfExportResult>(false, StatusCodes.Status404NotFound, ErrorMessage: "Sənəd tapılmadı.");
+        }
+
+        if (IsConfidential(document.Priority, document.SecurityRestricted))
+        {
+            return new ServiceResult<PdfExportResult>(
+                false,
+                StatusCodes.Status403Forbidden,
+                ErrorMessage: "Məxfi sənədlər üçün QR kod və PDF çıxarışı təhlükəsizlik siyasətinə əsasən qadağandır.");
         }
 
         // Load workflow steps and attachments via dedicated, strictly filtered queries for this documentId only
@@ -405,13 +418,20 @@ public class PdfExportService : IPdfExportService
                                 .Padding(6).Text(v2).FontSize(8.5f);
                         }
 
-                        var senderText = string.IsNullOrWhiteSpace(doc.ExternalSender)
-                            ? $"{doc.SenderDepartment.Code} — {doc.SenderDepartment.Name}"
-                            : $"{doc.SenderDepartment.Code} — {doc.SenderDepartment.Name} (Xarici: {doc.ExternalSender})";
+                        var senderText = string.Equals(doc.Direction, "Daxil olan", StringComparison.OrdinalIgnoreCase) &&
+                                         !string.IsNullOrWhiteSpace(doc.ExternalSender)
+                            ? $"{doc.ExternalSender} (Xarici mənbə)"
+                            : string.IsNullOrWhiteSpace(doc.ExternalSender)
+                                ? $"{doc.SenderDepartment.Code} — {doc.SenderDepartment.Name}"
+                                : $"{doc.SenderDepartment.Code} — {doc.SenderDepartment.Name} (Xarici: {doc.ExternalSender})";
+
+                        var baseReceiverLabel = !string.IsNullOrWhiteSpace(doc.CustomReceiverDepartment)
+                            ? doc.CustomReceiverDepartment
+                            : $"{doc.ReceiverDepartment.Code} — {doc.ReceiverDepartment.Name}";
 
                         var receiverText = string.IsNullOrWhiteSpace(doc.ExternalReceiver)
-                            ? $"{doc.ReceiverDepartment.Code} — {doc.ReceiverDepartment.Name}"
-                            : $"{doc.ReceiverDepartment.Code} — {doc.ReceiverDepartment.Name} (Xarici: {doc.ExternalReceiver})";
+                            ? baseReceiverLabel
+                            : $"{baseReceiverLabel} (Xarici: {doc.ExternalReceiver})";
 
                         var nomenclatureText = string.IsNullOrWhiteSpace(doc.NomenclatureCode)
                             ? (doc.Category ?? "—")
@@ -428,7 +448,9 @@ public class PdfExportService : IPdfExportService
                             "Qeydiyyat tarixi", FormatDate(doc.RegistrationDate));
                         AddMetaRow(
                             "Sənəd növü", doc.DocumentType,
-                            "İstiqamət", doc.Direction);
+                            "İstiqamət", string.IsNullOrWhiteSpace(doc.DispatchActionType)
+                                ? doc.Direction
+                                : $"{doc.Direction} ({doc.DispatchActionType})");
                         AddMetaRow(
                             "Cari status", doc.Status,
                             "Vaciblik dərəcəsi", doc.Priority);
@@ -500,12 +522,11 @@ public class PdfExportService : IPdfExportService
 
                             foreach (var step in steps)
                             {
-                                var isFinal = step.StageNumber == maxStage &&
-                                              doc.AssignedToUserId.HasValue &&
+                                var isFinal = doc.AssignedToUserId.HasValue &&
                                               step.ApproverUserId == doc.AssignedToUserId.Value;
 
                                 var stageLabel = isFinal
-                                    ? $"{step.StepTitle} [Yekun]"
+                                    ? $"{step.StepTitle} [Yekun məsul şəxs]"
                                     : step.StepTitle;
 
                                 var noteParts = new List<string>();

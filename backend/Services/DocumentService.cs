@@ -70,6 +70,7 @@ public class DocumentService : IDocumentService
             Directions = DocumentConstants.Directions,
             Statuses = DocumentConstants.Statuses,
             Priorities = DocumentConstants.Priorities,
+            DispatchActionTypes = DocumentConstants.DispatchActionTypes,
             NomenclatureCodes = DocumentConstants.NomenclatureCatalog
                 .Select(n => new NomenclatureOptionDto { Code = n.Code, Name = n.Name })
                 .ToList(),
@@ -173,7 +174,8 @@ public class DocumentService : IDocumentService
                 (d.Category != null && d.Category.ToLower().Contains(keyword)) ||
                 (d.NomenclatureCode != null && d.NomenclatureCode.ToLower().Contains(keyword)) ||
                 (d.ExternalSender != null && d.ExternalSender.ToLower().Contains(keyword)) ||
-                (d.ExternalReceiver != null && d.ExternalReceiver.ToLower().Contains(keyword)));
+                (d.ExternalReceiver != null && d.ExternalReceiver.ToLower().Contains(keyword)) ||
+                (d.CustomReceiverDepartment != null && d.CustomReceiverDepartment.ToLower().Contains(keyword)));
         }
 
         var totalCount = await query.CountAsync(cancellationToken);
@@ -244,19 +246,57 @@ public class DocumentService : IDocumentService
         string? ipAddress,
         CancellationToken cancellationToken = default)
     {
+        var trimmedDirection = request.Direction.Trim();
+        var isIncoming = string.Equals(trimmedDirection, "Daxil olan", StringComparison.OrdinalIgnoreCase);
+        var isOutgoing = string.Equals(trimmedDirection, "Çıxan", StringComparison.OrdinalIgnoreCase);
+
+        var (effectiveReceiverDeptId, normalizedCustomReceiver, receiverError) = await ResolveReceiverDepartmentAsync(
+            trimmedDirection,
+            request.ReceiverDepartmentId,
+            request.CustomReceiverDepartment,
+            request.SenderDepartmentId,
+            cancellationToken);
+
+        if (receiverError is not null)
+        {
+            return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status400BadRequest, ErrorMessage: receiverError);
+        }
+
+        var (normalizedDispatchAction, dispatchError) = ValidateAndNormalizeDispatchActionType(request.DispatchActionType);
+        if (dispatchError is not null)
+        {
+            return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status400BadRequest, ErrorMessage: dispatchError);
+        }
+
+        var effectiveSenderDeptId = isIncoming && request.SenderDepartmentId <= 0
+            ? effectiveReceiverDeptId
+            : request.SenderDepartmentId;
+
         var validationError = await ValidateCatalogAndRelationsAsync(
             request.DocumentType,
-            request.Direction,
+            trimmedDirection,
             request.Status,
             request.Priority,
-            request.SenderDepartmentId,
-            request.ReceiverDepartmentId,
+            effectiveSenderDeptId,
+            effectiveReceiverDeptId,
             request.AssignedToUserId,
+            request.ExternalSender,
+            request.ExternalReceiver,
             cancellationToken);
 
         if (validationError is not null)
         {
             return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status400BadRequest, ErrorMessage: validationError);
+        }
+
+        var (combinedSteps, combineError) = BuildCombinedWorkflowSteps(
+            request.InitialWorkflowSteps,
+            request.AssignedToUserId,
+            request.AssignedActionType);
+
+        if (combineError is not null)
+        {
+            return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status400BadRequest, ErrorMessage: combineError);
         }
 
         var regDate = request.RegistrationDate?.ToUniversalTime() ?? DateTime.UtcNow;
@@ -265,7 +305,7 @@ public class DocumentService : IDocumentService
         for (var attempt = 0; attempt < 3; attempt++)
         {
             var (regNumber, barcodeValue) = await GenerateRegistrationIdentifiersAsync(regDate.Year, cancellationToken);
-            var qrCodeValue = BuildQrCodePayload(regNumber, regDate, request.DocumentType, request.Direction, request.Status, 1);
+            var qrCodeValue = BuildQrCodePayload(regNumber, regDate, request.DocumentType, trimmedDirection, request.Status, 1);
 
             var document = new Document
             {
@@ -275,13 +315,15 @@ public class DocumentService : IDocumentService
                 Description = string.IsNullOrWhiteSpace(request.Description) ? null : request.Description.Trim(),
                 Content = request.Content.Trim(),
                 DocumentType = request.DocumentType.Trim(),
-                Direction = request.Direction.Trim(),
+                Direction = trimmedDirection,
                 Category = string.IsNullOrWhiteSpace(request.Category) ? null : request.Category.Trim(),
                 NomenclatureCode = string.IsNullOrWhiteSpace(request.NomenclatureCode) ? null : request.NomenclatureCode.Trim(),
                 Status = string.IsNullOrWhiteSpace(request.Status) ? "Qaralama" : request.Status.Trim(),
                 Priority = string.IsNullOrWhiteSpace(request.Priority) ? "Adi" : request.Priority.Trim(),
-                SenderDepartmentId = request.SenderDepartmentId,
-                ReceiverDepartmentId = request.ReceiverDepartmentId,
+                SenderDepartmentId = effectiveSenderDeptId,
+                ReceiverDepartmentId = effectiveReceiverDeptId,
+                CustomReceiverDepartment = isOutgoing ? normalizedCustomReceiver : null,
+                DispatchActionType = normalizedDispatchAction,
                 ExternalSender = string.IsNullOrWhiteSpace(request.ExternalSender) ? null : request.ExternalSender.Trim(),
                 ExternalReceiver = string.IsNullOrWhiteSpace(request.ExternalReceiver) ? null : request.ExternalReceiver.Trim(),
                 BarcodeValue = barcodeValue,
@@ -328,16 +370,6 @@ public class DocumentService : IDocumentService
             try
             {
                 await _db.SaveChangesAsync(cancellationToken);
-
-                var (combinedSteps, combineError) = BuildCombinedWorkflowSteps(
-                    request.InitialWorkflowSteps,
-                    request.AssignedToUserId,
-                    request.AssignedActionType);
-
-                if (combineError is not null)
-                {
-                    return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status400BadRequest, ErrorMessage: combineError);
-                }
 
                 if (combinedSteps.Count > 0)
                 {
@@ -400,19 +432,73 @@ public class DocumentService : IDocumentService
                 ErrorMessage: "Yalnız sənədi yaradan müəllif onu redaktə edə bilər.");
         }
 
+        var trimmedDirection = request.Direction.Trim();
+        var isIncoming = string.Equals(trimmedDirection, "Daxil olan", StringComparison.OrdinalIgnoreCase);
+        var isOutgoing = string.Equals(trimmedDirection, "Çıxan", StringComparison.OrdinalIgnoreCase);
+
+        var (effectiveReceiverDeptId, normalizedCustomReceiver, receiverError) = await ResolveReceiverDepartmentAsync(
+            trimmedDirection,
+            request.ReceiverDepartmentId,
+            request.CustomReceiverDepartment,
+            request.SenderDepartmentId > 0 ? request.SenderDepartmentId : document.SenderDepartmentId,
+            cancellationToken);
+
+        if (receiverError is not null)
+        {
+            return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status400BadRequest, ErrorMessage: receiverError);
+        }
+
+        var (normalizedDispatchAction, dispatchError) = ValidateAndNormalizeDispatchActionType(request.DispatchActionType);
+        if (dispatchError is not null)
+        {
+            return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status400BadRequest, ErrorMessage: dispatchError);
+        }
+
+        var effectiveSenderDeptId = isIncoming && request.SenderDepartmentId <= 0
+            ? effectiveReceiverDeptId
+            : request.SenderDepartmentId;
+
         var validationError = await ValidateCatalogAndRelationsAsync(
             request.DocumentType,
-            request.Direction,
+            trimmedDirection,
             request.Status,
             request.Priority,
-            request.SenderDepartmentId,
-            request.ReceiverDepartmentId,
+            effectiveSenderDeptId,
+            effectiveReceiverDeptId,
             request.AssignedToUserId,
+            request.ExternalSender,
+            request.ExternalReceiver,
             cancellationToken);
 
         if (validationError is not null)
         {
             return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status400BadRequest, ErrorMessage: validationError);
+        }
+
+        var previousAssignedUserId = document.AssignedToUserId;
+        List<CreateApprovalStepItem>? prebuiltCombinedSteps = null;
+        if (request.UpdateWorkflowSteps)
+        {
+            var (combinedSteps, combineError) = BuildCombinedWorkflowSteps(
+                request.WorkflowSteps,
+                request.AssignedToUserId,
+                request.AssignedActionType);
+
+            if (combineError is not null)
+            {
+                return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status400BadRequest, ErrorMessage: combineError);
+            }
+
+            prebuiltCombinedSteps = combinedSteps;
+        }
+        else if (request.AssignedToUserId.HasValue &&
+                 !string.IsNullOrWhiteSpace(request.AssignedActionType) &&
+                 WorkflowService.NormalizeActionType(request.AssignedActionType) != "Razılıq")
+        {
+            return new ServiceResult<DocumentDetailDto>(
+                false,
+                StatusCodes.Status400BadRequest,
+                ErrorMessage: "Yekun məsul şəxs üçün əməliyyat növü mütləq 'Razılıq' olmalıdır.");
         }
 
         var oldStatus = document.Status;
@@ -421,11 +507,12 @@ public class DocumentService : IDocumentService
         var newTitle = request.Title.Trim();
         var newContent = request.Content.Trim();
         var newType = request.DocumentType.Trim();
-        var newDirection = request.Direction.Trim();
+        var newDirection = trimmedDirection;
         var newStatus = request.Status.Trim();
         var newPriority = string.IsNullOrWhiteSpace(request.Priority) ? document.Priority : request.Priority.Trim();
         var newCategory = string.IsNullOrWhiteSpace(request.Category) ? null : request.Category.Trim();
         var newNomenclature = string.IsNullOrWhiteSpace(request.NomenclatureCode) ? null : request.NomenclatureCode.Trim();
+        var newCustomReceiver = isOutgoing ? normalizedCustomReceiver : null;
 
         if (document.Title != newTitle) changedFields.Add("Başlıq");
         if (document.Content != newContent) changedFields.Add("Məzmun");
@@ -435,8 +522,10 @@ public class DocumentService : IDocumentService
         if (document.Priority != newPriority) changedFields.Add("Vaciblik");
         if (document.Category != newCategory) changedFields.Add("Kateqoriya");
         if (document.NomenclatureCode != newNomenclature) changedFields.Add("Nomenklatura kodu");
-        if (document.SenderDepartmentId != request.SenderDepartmentId) changedFields.Add("Göndərən bölmə");
-        if (document.ReceiverDepartmentId != request.ReceiverDepartmentId) changedFields.Add("Alan bölmə");
+        if (document.SenderDepartmentId != effectiveSenderDeptId) changedFields.Add("Göndərən bölmə");
+        if (document.ReceiverDepartmentId != effectiveReceiverDeptId || document.CustomReceiverDepartment != newCustomReceiver)
+            changedFields.Add("Alan bölmə");
+        if (document.DispatchActionType != normalizedDispatchAction) changedFields.Add("Göndəriş əməliyyat növü");
 
         var now = DateTime.UtcNow;
         var nextVersion = document.CurrentVersion + 1;
@@ -450,8 +539,10 @@ public class DocumentService : IDocumentService
         document.NomenclatureCode = newNomenclature;
         document.Status = newStatus;
         document.Priority = newPriority;
-        document.SenderDepartmentId = request.SenderDepartmentId;
-        document.ReceiverDepartmentId = request.ReceiverDepartmentId;
+        document.SenderDepartmentId = effectiveSenderDeptId;
+        document.ReceiverDepartmentId = effectiveReceiverDeptId;
+        document.CustomReceiverDepartment = newCustomReceiver;
+        document.DispatchActionType = normalizedDispatchAction;
         document.ExternalSender = string.IsNullOrWhiteSpace(request.ExternalSender) ? null : request.ExternalSender.Trim();
         document.ExternalReceiver = string.IsNullOrWhiteSpace(request.ExternalReceiver) ? null : request.ExternalReceiver.Trim();
         document.AssignedToUserId = request.AssignedToUserId;
@@ -528,15 +619,7 @@ public class DocumentService : IDocumentService
         // Preserve existing approval/signature steps unless the user explicitly edited the route
         if (request.UpdateWorkflowSteps)
         {
-            var (combinedSteps, combineError) = BuildCombinedWorkflowSteps(
-                request.WorkflowSteps,
-                document.AssignedToUserId,
-                request.AssignedActionType);
-
-            if (combineError is not null)
-            {
-                return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status400BadRequest, ErrorMessage: combineError);
-            }
+            var combinedSteps = prebuiltCombinedSteps ?? new List<CreateApprovalStepItem>();
 
             if (combinedSteps.Count > 0)
             {
@@ -579,7 +662,7 @@ public class DocumentService : IDocumentService
                 .ThenBy(s => s.StepOrder)
                 .ToListAsync(cancellationToken);
 
-            var normalizedFinalAction = WorkflowService.NormalizeActionType(request.AssignedActionType);
+            const string mandatoryFinalAction = "Razılıq";
 
             if (existingOrdered.Count == 0)
             {
@@ -593,7 +676,7 @@ public class DocumentService : IDocumentService
                             new()
                             {
                                 StepTitle = "Yekun məsul şəxs",
-                                ActionType = normalizedFinalAction,
+                                ActionType = mandatoryFinalAction,
                                 ApproverUserId = document.AssignedToUserId.Value,
                                 StageNumber = 1
                             }
@@ -610,37 +693,45 @@ public class DocumentService : IDocumentService
             }
             else
             {
-                var lastStep = existingOrdered[^1];
-                var finalChanged = lastStep.ApproverUserId != document.AssignedToUserId.Value ||
-                                   (!string.IsNullOrWhiteSpace(request.AssignedActionType) &&
-                                    !string.Equals(lastStep.ActionType, normalizedFinalAction, StringComparison.Ordinal));
+                var targetStep =
+                    (previousAssignedUserId.HasValue
+                        ? existingOrdered.FirstOrDefault(s => s.ApproverUserId == previousAssignedUserId.Value)
+                        : null)
+                    ?? existingOrdered.FirstOrDefault(s => s.ApproverUserId == document.AssignedToUserId.Value)
+                    ?? existingOrdered.FirstOrDefault(s => string.Equals(s.StepTitle, "Yekun məsul şəxs", StringComparison.OrdinalIgnoreCase));
 
-                if (finalChanged && !WorkflowService.IsCompletedStepStatus(lastStep.Status) && lastStep.Status != "Ləğv edildi")
+                if (targetStep is not null)
                 {
-                    if (existingOrdered.Take(existingOrdered.Count - 1).Any(s => s.ApproverUserId == document.AssignedToUserId.Value))
-                    {
-                        return new ServiceResult<DocumentDetailDto>(
-                            false,
-                            StatusCodes.Status400BadRequest,
-                            ErrorMessage: "Yekun məsul şəxs artıq ara mərhələdə mövcuddur; təkrar seçilə bilməz.");
-                    }
+                    var finalChanged = targetStep.ApproverUserId != document.AssignedToUserId.Value ||
+                                       !string.Equals(targetStep.ActionType, mandatoryFinalAction, StringComparison.Ordinal);
 
-                    var stepEditResult = await _workflowService.UpdateWorkflowStepAsync(
-                        document.Id,
-                        lastStep.Id,
-                        new UpdateWorkflowStepRequest
+                    if (finalChanged && !WorkflowService.IsCompletedStepStatus(targetStep.Status) && targetStep.Status != "Ləğv edildi")
+                    {
+                        if (existingOrdered.Any(s => s.Id != targetStep.Id && s.ApproverUserId == document.AssignedToUserId.Value))
                         {
-                            StepTitle = string.IsNullOrWhiteSpace(lastStep.StepTitle) ? "Yekun məsul şəxs" : lastStep.StepTitle,
-                            ActionType = string.IsNullOrWhiteSpace(request.AssignedActionType) ? lastStep.ActionType : normalizedFinalAction,
-                            ApproverUserId = document.AssignedToUserId.Value
-                        },
-                        currentUserId,
-                        ipAddress,
-                        cancellationToken);
+                            return new ServiceResult<DocumentDetailDto>(
+                                false,
+                                StatusCodes.Status400BadRequest,
+                                ErrorMessage: "Yekun məsul şəxs artıq başqa mərhələdə mövcuddur; təkrar seçilə bilməz.");
+                        }
 
-                    if (!stepEditResult.IsSuccess)
-                    {
-                        return new ServiceResult<DocumentDetailDto>(false, stepEditResult.StatusCode, ErrorMessage: stepEditResult.ErrorMessage);
+                        var stepEditResult = await _workflowService.UpdateWorkflowStepAsync(
+                            document.Id,
+                            targetStep.Id,
+                            new UpdateWorkflowStepRequest
+                            {
+                                StepTitle = string.IsNullOrWhiteSpace(targetStep.StepTitle) ? "Yekun məsul şəxs" : targetStep.StepTitle,
+                                ActionType = mandatoryFinalAction,
+                                ApproverUserId = document.AssignedToUserId.Value
+                            },
+                            currentUserId,
+                            ipAddress,
+                            cancellationToken);
+
+                        if (!stepEditResult.IsSuccess)
+                        {
+                            return new ServiceResult<DocumentDetailDto>(false, stepEditResult.StatusCode, ErrorMessage: stepEditResult.ErrorMessage);
+                        }
                     }
                 }
             }
@@ -889,6 +980,8 @@ public class DocumentService : IDocumentService
         int senderDepartmentId,
         int receiverDepartmentId,
         int? assignedToUserId,
+        string? externalSender,
+        string? externalReceiver,
         CancellationToken cancellationToken)
     {
         if (!DocumentConstants.DocumentTypes.Contains(documentType.Trim()))
@@ -896,9 +989,22 @@ public class DocumentService : IDocumentService
             return $"Yanlış sənəd növü. İcazə verilən növlər: {string.Join(", ", DocumentConstants.DocumentTypes)}.";
         }
 
-        if (!DocumentConstants.Directions.Contains(direction.Trim()))
+        var trimmedDirection = direction.Trim();
+        if (!DocumentConstants.Directions.Contains(trimmedDirection))
         {
             return $"Yanlış istiqamət. İcazə verilən istiqamətlər: {string.Join(", ", DocumentConstants.Directions)}.";
+        }
+
+        if (string.Equals(trimmedDirection, "Daxil olan", StringComparison.OrdinalIgnoreCase) &&
+            string.IsNullOrWhiteSpace(externalSender))
+        {
+            return "Daxil olan sənəd üçün 'Xarici göndərən qurum / şəxs' daxil edilməlidir.";
+        }
+
+        if (string.Equals(trimmedDirection, "Çıxan", StringComparison.OrdinalIgnoreCase) &&
+            string.IsNullOrWhiteSpace(externalReceiver))
+        {
+            return "Çıxan sənəd üçün 'Xarici alıcı qurum / şəxs' daxil edilməlidir.";
         }
 
         if (!string.IsNullOrWhiteSpace(status) && !DocumentConstants.Statuses.Contains(status.Trim()))
@@ -965,12 +1071,88 @@ public class DocumentService : IDocumentService
         return (regNumber, barcodeValue);
     }
 
+    private async Task<(int ReceiverDepartmentId, string? CustomReceiverDepartment, string? ErrorMessage)> ResolveReceiverDepartmentAsync(
+        string direction,
+        int requestedReceiverDeptId,
+        string? customReceiverDepartment,
+        int fallbackSenderDeptId,
+        CancellationToken cancellationToken)
+    {
+        var isOutgoing = string.Equals(direction, "Çıxan", StringComparison.OrdinalIgnoreCase);
+        var trimmedCustom = string.IsNullOrWhiteSpace(customReceiverDepartment)
+            ? null
+            : customReceiverDepartment.Trim();
+
+        if (!isOutgoing)
+        {
+            if (requestedReceiverDeptId <= 0)
+            {
+                return (0, null, "Alan struktur bölməsi seçilməlidir.");
+            }
+
+            return (requestedReceiverDeptId, null, null);
+        }
+
+        if (trimmedCustom is null && requestedReceiverDeptId <= 0)
+        {
+            return (0, null, "Çıxan sənəd üçün 'Alan struktur bölməsi' daxil edilməlidir.");
+        }
+
+        if (trimmedCustom is not null)
+        {
+            var activeDepts = await _db.Departments
+                .AsNoTracking()
+                .Where(d => d.IsActive)
+                .Select(d => new { d.Id, d.Code, d.Name })
+                .ToListAsync(cancellationToken);
+
+            var matched = activeDepts.FirstOrDefault(d =>
+                string.Equals(d.Code, trimmedCustom, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(d.Name, trimmedCustom, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals($"{d.Code} — {d.Name}", trimmedCustom, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals($"{d.Code} - {d.Name}", trimmedCustom, StringComparison.OrdinalIgnoreCase));
+
+            if (matched is not null)
+            {
+                return (matched.Id, trimmedCustom, null);
+            }
+
+            var resolvedId = requestedReceiverDeptId > 0 ? requestedReceiverDeptId : fallbackSenderDeptId;
+            if (resolvedId <= 0)
+            {
+                resolvedId = activeDepts.FirstOrDefault()?.Id ?? 0;
+            }
+
+            return (resolvedId, trimmedCustom, null);
+        }
+
+        return (requestedReceiverDeptId, null, null);
+    }
+
+    private static (string? Normalized, string? ErrorMessage) ValidateAndNormalizeDispatchActionType(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return (null, null);
+        }
+
+        var trimmed = raw.Trim();
+        return trimmed switch
+        {
+            "Məlumatlandırma" or "Notify" or "Məlumat" => ("Məlumatlandırma", null),
+            "Razılıq" or "Approve" => ("Razılıq", null),
+            "Rəy" or "Review" => ("Rəy", null),
+            _ => (null, $"Yanlış göndəriş əməliyyat növü. İcazə verilən növlər: {string.Join(", ", DocumentConstants.DispatchActionTypes)}.")
+        };
+    }
+
     private static (List<CreateApprovalStepItem> Steps, string? ErrorMessage) BuildCombinedWorkflowSteps(
         List<CreateApprovalStepItem>? rawSteps,
         int? finalUserId,
         string? finalActionType)
     {
-        var steps = (rawSteps ?? new List<CreateApprovalStepItem>())
+        var rawList = rawSteps ?? new List<CreateApprovalStepItem>();
+        var steps = rawList
             .Select(s => new CreateApprovalStepItem
             {
                 StepTitle = s.StepTitle?.Trim() ?? string.Empty,
@@ -982,27 +1164,42 @@ public class DocumentService : IDocumentService
 
         if (finalUserId.HasValue)
         {
-            var normalizedFinalAction = WorkflowService.NormalizeActionType(finalActionType);
-
-            // Check if final user appears in an intermediate (non-last) position
-            var hasDuplicateInIntermediate = steps.Count > 1 &&
-                steps.Take(steps.Count - 1).Any(s => s.ApproverUserId == finalUserId.Value);
-
-            if (hasDuplicateInIntermediate)
+            const string mandatoryFinalAction = "Razılıq";
+            if (!string.IsNullOrWhiteSpace(finalActionType) &&
+                WorkflowService.NormalizeActionType(finalActionType) != mandatoryFinalAction)
             {
-                return (steps, "Yekun məsul şəxs ara mərhələ kimi təkrar seçilə bilməz.");
+                return (steps, "Yekun məsul şəxs üçün əməliyyat növü mütləq 'Razılıq' olmalıdır.");
             }
 
-            // Avoid duplicating if the caller already included the final user as the last step
-            if (steps.Count > 0 && steps[^1].ApproverUserId == finalUserId.Value)
+            var matchingIndices = new List<int>();
+            for (var i = 0; i < steps.Count; i++)
             {
-                if (!string.IsNullOrWhiteSpace(finalActionType))
+                if (steps[i].ApproverUserId == finalUserId.Value)
                 {
-                    steps[^1].ActionType = normalizedFinalAction;
+                    matchingIndices.Add(i);
                 }
-                if (string.IsNullOrWhiteSpace(steps[^1].StepTitle))
+            }
+
+            if (matchingIndices.Count > 1)
+            {
+                return (steps, "Yekun məsul şəxs marşrutda birdən çox mərhələdə təkrar seçilə bilməz.");
+            }
+
+            if (matchingIndices.Count == 1)
+            {
+                // Yekun məsul şəxs marşrutdakı öz mövqeyini qoruyur (ondan sonra da mərhələ gələ bilər),
+                // amma əməliyyat növü mütləq 'Razılıq' olmalıdır.
+                var idx = matchingIndices[0];
+                if (!string.IsNullOrWhiteSpace(rawList[idx].ActionType) &&
+                    WorkflowService.NormalizeActionType(rawList[idx].ActionType) != mandatoryFinalAction)
                 {
-                    steps[^1].StepTitle = "Yekun məsul şəxs";
+                    return (steps, "Yekun məsul şəxs mərhələsi üçün əməliyyat növü mütləq 'Razılıq' olmalıdır.");
+                }
+
+                steps[idx].ActionType = mandatoryFinalAction;
+                if (string.IsNullOrWhiteSpace(steps[idx].StepTitle))
+                {
+                    steps[idx].StepTitle = "Yekun məsul şəxs";
                 }
             }
             else
@@ -1010,7 +1207,7 @@ public class DocumentService : IDocumentService
                 steps.Add(new CreateApprovalStepItem
                 {
                     StepTitle = "Yekun məsul şəxs",
-                    ActionType = normalizedFinalAction,
+                    ActionType = mandatoryFinalAction,
                     ApproverUserId = finalUserId.Value,
                     StageNumber = steps.Count + 1
                 });
@@ -1082,6 +1279,8 @@ public class DocumentService : IDocumentService
             ReceiverDepartmentId = document.ReceiverDepartmentId,
             ReceiverDepartmentCode = document.ReceiverDepartment.Code,
             ReceiverDepartmentName = document.ReceiverDepartment.Name,
+            CustomReceiverDepartment = document.CustomReceiverDepartment,
+            DispatchActionType = document.DispatchActionType,
             ExternalSender = document.ExternalSender,
             ExternalReceiver = document.ExternalReceiver,
             CreatedByUserId = document.CreatedByUserId,
@@ -1092,11 +1291,15 @@ public class DocumentService : IDocumentService
             AssignedToUserName = document.AssignedToUser?.FullName,
             BarcodeValue = document.BarcodeValue,
             QrCodeValue = document.QrCodeValue,
-            QrPdfToken = _pdfExportService.GenerateQrToken(
-                document.Id,
-                requestingUserId ?? document.CreatedByUserId,
-                document.CurrentVersion),
-            QrPdfBaseUrl = _pdfExportService.ResolvePublicBaseUrl(),
+            QrPdfToken = PdfExportService.IsConfidential(document.Priority, document.SecurityRestricted)
+                ? null
+                : _pdfExportService.GenerateQrToken(
+                    document.Id,
+                    requestingUserId ?? document.CreatedByUserId,
+                    document.CurrentVersion),
+            QrPdfBaseUrl = PdfExportService.IsConfidential(document.Priority, document.SecurityRestricted)
+                ? null
+                : _pdfExportService.ResolvePublicBaseUrl(),
             CurrentVersion = document.CurrentVersion,
             DueDate = document.DueDate,
             CreatedAt = document.CreatedAt,
@@ -1139,6 +1342,8 @@ public class DocumentService : IDocumentService
         ReceiverDepartmentId = d.ReceiverDepartmentId,
         ReceiverDepartmentCode = d.ReceiverDepartment.Code,
         ReceiverDepartmentName = d.ReceiverDepartment.Name,
+        CustomReceiverDepartment = d.CustomReceiverDepartment,
+        DispatchActionType = d.DispatchActionType,
         ExternalSender = d.ExternalSender,
         ExternalReceiver = d.ExternalReceiver,
         CreatedByUserId = d.CreatedByUserId,

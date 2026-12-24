@@ -7,7 +7,9 @@ import {
   FileSignature,
   Forward,
   GitBranch,
+  KeyRound,
   RotateCcw,
+  ShieldCheck,
   UserPlus,
   XCircle,
 } from 'lucide-react'
@@ -29,8 +31,11 @@ export default function AssigneeActionPanel({
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
 
-  // Direct decision state
+  // Direct decision + mandatory inline electronic signature state for "Razılıq"
   const [decisionComment, setDecisionComment] = useState('')
+  const [sigProvider, setSigProvider] = useState('SİMA')
+  const [sigIdentifier, setSigIdentifier] = useState('')
+  const [sigCode, setSigCode] = useState('')
   const [returnTarget, setReturnTarget] = useState('PreviousStage')
   const [submittingDecision, setSubmittingDecision] = useState(false)
   const [signModalStep, setSignModalStep] = useState(null)
@@ -43,11 +48,11 @@ export default function AssigneeActionPanel({
   const [forwardNote, setForwardNote] = useState('')
   const [submittingForward, setSubmittingForward] = useState(false)
 
-  // Add workflow step form state (no default user selected; default position is before final person)
+  // Add workflow step form state (no default user selected; supports before or after final person)
   const [stepTitle, setStepTitle] = useState('')
   const [stepActionType, setStepActionType] = useState('Razılıq')
   const [stepApproverId, setStepApproverId] = useState('')
-  const [stepPosition, setStepPosition] = useState('BeforeFinal')
+  const [stepPosition, setStepPosition] = useState('End')
   const [stepNote, setStepNote] = useState('')
   const [submittingAddStep, setSubmittingAddStep] = useState(false)
 
@@ -73,10 +78,8 @@ export default function AssigneeActionPanel({
   const finalAssignedUserId = document?.assignedToUserId
   const addStepCandidates = useMemo(
     () =>
-      stepPosition === 'End' || !finalAssignedUserId
-        ? users
-        : users.filter((u) => u.id !== finalAssignedUserId),
-    [users, stepPosition, finalAssignedUserId]
+      !finalAssignedUserId ? users : users.filter((u) => u.id !== finalAssignedUserId),
+    [users, finalAssignedUserId]
   )
 
   if (!activeStep && !isDirectAssignee) return null
@@ -85,6 +88,11 @@ export default function AssigneeActionPanel({
   const isSign = activeStep?.actionType === 'İmza'
   const isReview = activeStep?.actionType === 'Rəy'
   const isNotify = activeStep?.actionType === 'Məlumatlandırma'
+  const isApproveStep = Boolean(activeStep && !isSign && !isReview && !isNotify)
+  const isApproveSignatureReady =
+    decisionComment.trim().length > 0 &&
+    sigIdentifier.trim().length >= 4 &&
+    sigCode.trim().length >= 4
 
   const handleDecision = async (payload) => {
     if (!activeStep) return
@@ -104,6 +112,8 @@ export default function AssigneeActionPanel({
     try {
       await decideWorkflowStep(document.id, activeStep.id, payload)
       setDecisionComment('')
+      setSigIdentifier('')
+      setSigCode('')
       setSignModalStep(null)
 
       if (payload.decision === 'Reject') {
@@ -118,7 +128,7 @@ export default function AssigneeActionPanel({
         )
       } else if (payload.useDigitalSignature) {
         setSuccess(
-          `Mərhələ ${activeStep.stageNumber} (${activeStep.stepTitle}) ${payload.signatureProvider} elektron imzası ilə imzalandı.`
+          `Mərhələ ${activeStep.stageNumber} (${activeStep.stepTitle}) ${payload.signatureProvider} elektron imzası ilə təsdiqləndi və imzalandı.`
         )
       } else if (isReview) {
         setSuccess(`Mərhələ ${activeStep.stageNumber} üzrə rəy uğurla təsdiqləndi.`)
@@ -199,7 +209,7 @@ export default function AssigneeActionPanel({
       setStepTitle('')
       setStepActionType('Razılıq')
       setStepApproverId('')
-      setStepPosition('BeforeFinal')
+      setStepPosition('End')
       setStepNote('')
       setOpenTool(null)
       setSuccess(
@@ -281,6 +291,76 @@ export default function AssigneeActionPanel({
               className="w-full rounded-xl border border-sky-300 bg-white px-3 py-2 text-xs text-slate-800 focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
             />
           </div>
+
+          {isApproveStep && (
+            <div className="space-y-2.5 rounded-xl border border-emerald-200 bg-white p-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-900">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                  Elektron İmza (Razılıq üçün məcburi)
+                </p>
+                <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[10px] font-bold">
+                  {['SİMA', 'Asan İmza'].map((prov) => (
+                    <button
+                      key={prov}
+                      type="button"
+                      onClick={() => setSigProvider(prov)}
+                      className={`cursor-pointer rounded-md px-2 py-0.5 transition ${
+                        sigProvider === prov
+                          ? 'bg-emerald-700 text-white'
+                          : 'text-slate-600 hover:text-dgk-navy'
+                      }`}
+                    >
+                      {prov}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    {sigProvider === 'SİMA' ? 'FİN kod' : 'Mobil nömrə / ID'}{' '}
+                    <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={sigIdentifier}
+                    onChange={(e) => {
+                      setError('')
+                      setSigIdentifier(e.target.value)
+                    }}
+                    placeholder={sigProvider === 'SİMA' ? 'Məs: 5DGK7A1' : 'Məs: +994 50 404 22 01'}
+                    className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-emerald-600 focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                    {sigProvider} PIN kodu <span className="text-rose-500">*</span>
+                  </label>
+                  <div className="relative">
+                    <KeyRound className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+                    <input
+                      type="password"
+                      value={sigCode}
+                      onChange={(e) => {
+                        setError('')
+                        setSigCode(e.target.value)
+                      }}
+                      placeholder="Min. 4 simvol"
+                      className="w-full rounded-lg border border-slate-300 py-1.5 pr-2.5 pl-8 text-xs focus:border-emerald-600 focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+              {!isApproveSignatureReady && (
+                <p className="text-[11px] font-medium text-amber-800">
+                  Razılıq vermək üçün rəy mətni və Elektron İmza ({sigProvider}) sahələri mütləq
+                  doldurulmalıdır.
+                </p>
+              )}
+            </div>
+          )}
 
           {!isNotify && hasPreviousStage && (
             <div>
@@ -389,18 +469,21 @@ export default function AssigneeActionPanel({
               <>
                 <button
                   type="button"
-                  disabled={submittingDecision}
+                  disabled={submittingDecision || !isApproveSignatureReady}
                   onClick={() =>
                     handleDecision({
                       decision: 'Approve',
                       comment: decisionComment.trim(),
-                      useDigitalSignature: false,
+                      useDigitalSignature: true,
+                      signatureProvider: sigProvider,
+                      signerIdentifier: sigIdentifier.trim(),
+                      verificationCode: sigCode.trim(),
                     })
                   }
-                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-dgk-navy px-3.5 py-2.5 text-xs font-semibold text-white shadow-xs transition hover:bg-dgk-blue disabled:opacity-60"
+                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2.5 text-xs font-bold text-white shadow-xs transition hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  <CheckCircle2 className="h-4 w-4" />
-                  Razılıq ver
+                  <ShieldCheck className="h-4 w-4" />
+                  Razılıq ver və İmzala ({sigProvider})
                 </button>
                 <button
                   type="button"
@@ -612,9 +695,9 @@ export default function AssigneeActionPanel({
                 onChange={(e) => setStepPosition(e.target.value)}
                 className="w-full rounded-xl border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-dgk-accent focus:outline-none"
               >
-                <option value="BeforeFinal">Yekun məsul şəxsdən əvvəl (Susmaya görə)</option>
+                <option value="End">Marşrutun sonuna (Məsul şəxsdən sonra)</option>
+                <option value="BeforeFinal">Yekun məsul şəxsdən əvvəl</option>
                 <option value="AfterActive">Cari mərhələdən dərhal sonra</option>
-                <option value="End">Marşrutun ən sonuna (Yeni yekun mərhələ)</option>
               </select>
             </div>
           )}

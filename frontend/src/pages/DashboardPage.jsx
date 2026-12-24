@@ -267,37 +267,41 @@ export default function DashboardPage() {
             Hazırda sizə ünvanlanmış yeni bildiriş və ya təyinat yoxdur.
           </p>
         ) : (
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+          <div className="flex flex-col gap-3">
             {notifications.items.slice(0, 6).map((item) => (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => handleDashboardNotificationClick(item)}
-                className={`flex w-full cursor-pointer items-start justify-between gap-3 rounded-xl border p-3 text-left transition hover:border-dgk-accent/50 ${
+                className={`flex w-full cursor-pointer flex-col justify-between gap-2.5 rounded-xl border p-3.5 text-left transition hover:border-dgk-accent/50 sm:flex-row sm:items-center ${
                   item.isRead
                     ? 'border-slate-200 bg-white'
                     : 'border-sky-200 bg-sky-50/60'
                 }`}
               >
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-start gap-2">
                     {!item.isRead && (
-                      <span className="h-2 w-2 shrink-0 rounded-full bg-dgk-accent" />
+                      <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-dgk-accent" />
                     )}
                     <p
-                      className={`truncate text-xs font-bold ${
+                      className={`break-words text-xs font-bold leading-snug ${
                         item.isRead ? 'text-slate-700' : 'text-dgk-navy'
                       }`}
                     >
                       {item.title}
                     </p>
                   </div>
-                  <p className="mt-0.5 line-clamp-2 text-xs text-slate-600">{item.message}</p>
-                  <p className="mt-1 text-[10px] text-slate-400">
+                  <p className="mt-1 break-words text-xs leading-relaxed text-slate-600">
+                    {item.message}
+                  </p>
+                  <p className="mt-1.5 text-[10px] text-slate-400">
                     {formatDateTime(item.createdAt)}
                   </p>
                 </div>
-                <span className="shrink-0 text-xs font-semibold text-dgk-accent">Aç →</span>
+                <span className="inline-flex shrink-0 items-center self-start whitespace-nowrap rounded-lg bg-sky-50 px-2.5 py-1.5 text-xs font-semibold text-dgk-accent ring-1 ring-sky-200/70 sm:self-center">
+                  Aç →
+                </span>
               </button>
             ))}
           </div>

@@ -170,6 +170,11 @@ public class UpsertDepartmentRequest
     public bool IsActive { get; set; } = true;
 }
 
+public class ToggleDepartmentStatusRequest
+{
+    public bool IsActive { get; set; }
+}
+
 // ==================== SECURITY POLICY ====================
 
 public class SecurityPolicyDto

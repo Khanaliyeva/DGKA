@@ -478,6 +478,11 @@ export default function DocumentsListPage({ lockedDirection = '' }) {
                         >
                           {doc.direction}
                         </span>
+                        {doc.dispatchActionType && (
+                          <span className="mt-1 block w-fit rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[10px] font-semibold text-orange-900">
+                            {doc.dispatchActionType}
+                          </span>
+                        )}
                       </td>
 
                       <td className="px-3 py-3.5 align-top text-xs text-slate-600">
@@ -486,8 +491,15 @@ export default function DocumentsListPage({ lockedDirection = '' }) {
                         </p>
                         <p className="text-slate-400">↓</p>
                         <p className="font-medium text-slate-800">
-                          {doc.externalReceiver || doc.receiverDepartmentCode}
+                          {doc.customReceiverDepartment ||
+                            doc.externalReceiver ||
+                            doc.receiverDepartmentCode}
                         </p>
+                        {doc.customReceiverDepartment && doc.externalReceiver && (
+                          <p className="mt-0.5 text-[11px] text-slate-500">
+                            {doc.externalReceiver}
+                          </p>
+                        )}
                       </td>
 
                       <td className="px-3 py-3.5 align-top">

@@ -103,6 +103,8 @@ public class AppDbContext : DbContext
             entity.Property(d => d.Priority).IsRequired().HasMaxLength(30);
             entity.Property(d => d.ExternalSender).HasMaxLength(250);
             entity.Property(d => d.ExternalReceiver).HasMaxLength(250);
+            entity.Property(d => d.CustomReceiverDepartment).HasMaxLength(250);
+            entity.Property(d => d.DispatchActionType).HasMaxLength(50);
             entity.Property(d => d.BarcodeValue).IsRequired().HasMaxLength(120);
             entity.Property(d => d.QrCodeValue).IsRequired().HasMaxLength(500);
             entity.Property(d => d.CurrentVersion).HasDefaultValue(1);

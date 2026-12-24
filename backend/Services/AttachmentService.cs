@@ -16,7 +16,7 @@ public interface IAttachmentService
 {
     Task<ServiceResult<IReadOnlyList<DocumentAttachmentDto>>> GetByDocumentAsync(int documentId, CancellationToken cancellationToken = default);
     Task<ServiceResult<DocumentAttachmentDto>> UploadAsync(int documentId, IFormFile file, int currentUserId, string? ipAddress, CancellationToken cancellationToken = default);
-    Task<ServiceResult<AttachmentDownloadResult>> GetForDownloadAsync(int documentId, int attachmentId, CancellationToken cancellationToken = default);
+    Task<ServiceResult<AttachmentDownloadResult>> GetForDownloadAsync(int documentId, int attachmentId, int currentUserId, bool isAdmin, bool inline, CancellationToken cancellationToken = default);
     Task<ServiceResult<bool>> DeleteAsync(int documentId, int attachmentId, int currentUserId, string? ipAddress, CancellationToken cancellationToken = default);
 }
 
@@ -172,15 +172,38 @@ public class AttachmentService : IAttachmentService
     public async Task<ServiceResult<AttachmentDownloadResult>> GetForDownloadAsync(
         int documentId,
         int attachmentId,
+        int currentUserId,
+        bool isAdmin,
+        bool inline,
         CancellationToken cancellationToken = default)
     {
         var attachment = await _db.DocumentAttachments
             .AsNoTracking()
+            .Include(a => a.Document)
             .FirstOrDefaultAsync(a => a.Id == attachmentId && a.DocumentId == documentId, cancellationToken);
 
         if (attachment is null)
         {
             return new ServiceResult<AttachmentDownloadResult>(false, StatusCodes.Status404NotFound, ErrorMessage: "Fayl əlavəsi tapılmadı.");
+        }
+
+        if (PdfExportService.IsConfidential(attachment.Document.Priority, attachment.Document.SecurityRestricted))
+        {
+            var isParticipant =
+                isAdmin ||
+                attachment.Document.CreatedByUserId == currentUserId ||
+                attachment.Document.AssignedToUserId == currentUserId ||
+                await _db.DocumentApprovalSteps.AnyAsync(
+                    s => s.DocumentId == documentId && s.ApproverUserId == currentUserId,
+                    cancellationToken);
+
+            if (!isParticipant || (!inline && !isAdmin))
+            {
+                return new ServiceResult<AttachmentDownloadResult>(
+                    false,
+                    StatusCodes.Status403Forbidden,
+                    ErrorMessage: "Məxfi sənədlərin əlavələrini ixrac/yükləmə etmək təhlükəsizlik siyasətinə əsasən məhdudlaşdırılıb.");
+            }
         }
 
         var physicalPath = Path.Combine(_env.ContentRootPath, attachment.RelativePath.Replace('/', Path.DirectorySeparatorChar));
