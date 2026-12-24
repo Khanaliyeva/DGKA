@@ -12,6 +12,9 @@ public interface IWorkflowService
     Task<ServiceResult<IReadOnlyList<ApprovalStepDto>>> GetStepsAsync(int documentId, CancellationToken cancellationToken = default);
     Task<ServiceResult<IReadOnlyList<ApprovalStepDto>>> SetupWorkflowAsync(int documentId, SetupWorkflowRequest request, int currentUserId, string? ipAddress, CancellationToken cancellationToken = default);
     Task<ServiceResult<IReadOnlyList<ApprovalStepDto>>> DecideStepAsync(int documentId, int stepId, ApprovalDecisionRequest request, int currentUserId, string currentUserRole, string? ipAddress, CancellationToken cancellationToken = default);
+    Task<ServiceResult<IReadOnlyList<ApprovalStepDto>>> ForwardDocumentAsync(int documentId, ForwardDocumentRequest request, int currentUserId, string? ipAddress, CancellationToken cancellationToken = default);
+    Task<ServiceResult<IReadOnlyList<ApprovalStepDto>>> AddWorkflowStepAsync(int documentId, AddWorkflowStepRequest request, int currentUserId, string? ipAddress, CancellationToken cancellationToken = default);
+    Task<ServiceResult<IReadOnlyList<ApprovalStepDto>>> UpdateWorkflowStepAsync(int documentId, int stepId, UpdateWorkflowStepRequest request, int currentUserId, string? ipAddress, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<PendingApprovalItemDto>> GetPendingApprovalsAsync(int currentUserId, bool allActive = false, CancellationToken cancellationToken = default);
 }
 
@@ -114,6 +117,25 @@ public class WorkflowService : IWorkflowService
             return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(false, StatusCodes.Status404NotFound, ErrorMessage: "Sənəd tapılmadı.");
         }
 
+        if (document.CreatedByUserId != currentUserId)
+        {
+            if (document.ApprovalSteps.Count > 0)
+            {
+                return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                    false,
+                    StatusCodes.Status403Forbidden,
+                    ErrorMessage: "Mövcud marşrutu tam yenidən qurmaq yalnız sənədin müəllifinə icazə verilir. Yeni mərhələ əlavə etmək üçün 'Marşruta mərhələ əlavə et' funksiyasından istifadə edin.");
+            }
+
+            if (document.AssignedToUserId != currentUserId)
+            {
+                return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                    false,
+                    StatusCodes.Status403Forbidden,
+                    ErrorMessage: "Bu sənəd üzrə marşrut başlatmaq üçün müəllif və ya ilkin məsul icraçı olmalısınız.");
+            }
+        }
+
         if (request.Steps.Count == 0)
         {
             return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(false, StatusCodes.Status400BadRequest, ErrorMessage: "Ən azı 1 razılaşdırma mərhələsi əlavə edilməlidir.");
@@ -187,9 +209,12 @@ public class WorkflowService : IWorkflowService
         _db.DocumentApprovalSteps.AddRange(newSteps);
 
         var firstStageSteps = newSteps.Where(s => s.StageNumber == 1).ToList();
+        var maxStageNumber = newSteps.Max(s => s.StageNumber);
+        var finalStageSteps = newSteps.Where(s => s.StageNumber == maxStageNumber).ToList();
         var oldStatus = document.Status;
         document.Status = "Razılaşdırmada";
-        document.AssignedToUserId = firstStageSteps[0].ApproverUserId;
+        // Yekun məsul şəxs marşrutun sonuncu mərhələsindəki əməkdaşdır
+        document.AssignedToUserId = finalStageSteps[^1].ApproverUserId;
         document.CurrentVersion += 1;
         document.UpdatedAt = now;
         document.QrCodeValue = DocumentService.BuildQrCodePayload(
@@ -245,14 +270,23 @@ public class WorkflowService : IWorkflowService
 
         await _db.SaveChangesAsync(cancellationToken);
 
-        // Notify ONLY Stage 1 active participant(s) — never notify waiting stages
+        // Marşrut aktivləşəndə bildiriş 1-ci aktiv mərhələyə göndərilir
+        // (ara mərhələ varsa ona, yoxdursa birbaşa Yekun məsul şəxsə).
+        // Növbəti mərhələlər öz növbəsi çatanda (DecideStepAsync) bildiriş alacaq.
         foreach (var activeStep in firstStageSteps)
         {
+            var isFinalTurn = activeStep.StageNumber == maxStageNumber;
             await _notificationService.NotifyUserAsync(
                 userId: activeStep.ApproverUserId,
-                title: $"İndi sizin növbənizdir: {document.RegistrationNumber}",
+                title: isFinalTurn
+                    ? $"Yekun qərar növbəsi sizdədir: {document.RegistrationNumber}"
+                    : $"İndi sizin növbənizdir: {document.RegistrationNumber}",
                 message: $"\"{document.Title}\" sənədi üzrə Mərhələ {activeStep.StageNumber} — '{activeStep.StepTitle}' ({activeStep.ActionType}) əməliyyatı üçün növbə sizdədir.",
-                type: activeStep.ActionType == "İmza" ? "Signature" : "Approval",
+                type: activeStep.ActionType == "İmza"
+                    ? "Signature"
+                    : activeStep.ActionType == "Məlumatlandırma"
+                        ? "Document"
+                        : "Approval",
                 documentId: document.Id,
                 actionUrl: $"/documents/{document.Id}",
                 cancellationToken: cancellationToken);
@@ -294,53 +328,131 @@ public class WorkflowService : IWorkflowService
                 ErrorMessage: "Yalnız hazırda növbədə olan ('Aktiv') mərhələ üzrə qərar verilə bilər.");
         }
 
-        var isAuthorized = step.ApproverUserId == currentUserId ||
-                           string.Equals(currentUserRole, "Admin", StringComparison.OrdinalIgnoreCase);
-
-        if (!isAuthorized)
+        if (step.ApproverUserId != currentUserId)
         {
             return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
                 false,
                 StatusCodes.Status403Forbidden,
-                ErrorMessage: "Bu mərhələ üzrə yalnız növbədə olan məsul əməkdaş (və ya Admin) qərar verə bilər.");
+                ErrorMessage: "Bu mərhələ üzrə yalnız həmin mərhələyə təyin olunmuş məsul əməkdaş qərar verə bilər.");
         }
 
-        var decision = request.Decision.Trim();
-        var isApprove = string.Equals(decision, "Approve", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(decision, "Review", StringComparison.OrdinalIgnoreCase) ||
-                        string.Equals(decision, "Sign", StringComparison.OrdinalIgnoreCase);
+        var decision = request.Decision?.Trim() ?? string.Empty;
+        var isApproveDecision = string.Equals(decision, "Approve", StringComparison.OrdinalIgnoreCase);
+        var isReviewDecision = string.Equals(decision, "Review", StringComparison.OrdinalIgnoreCase);
+        var isSignDecision = string.Equals(decision, "Sign", StringComparison.OrdinalIgnoreCase);
+        var isNotifyDecision = string.Equals(decision, "Notify", StringComparison.OrdinalIgnoreCase) ||
+                               string.Equals(decision, "Acknowledge", StringComparison.OrdinalIgnoreCase);
         var isReject = string.Equals(decision, "Reject", StringComparison.OrdinalIgnoreCase);
 
-        if (!isApprove && !isReject)
+        if (!isApproveDecision && !isReviewDecision && !isSignDecision && !isNotifyDecision && !isReject)
         {
             return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
                 false,
                 StatusCodes.Status400BadRequest,
-                ErrorMessage: "Qərar 'Approve' və ya 'Reject' olmalıdır.");
+                ErrorMessage: "Yanlış qərar növü. İcazə verilən dəyərlər: Approve, Review, Sign, Notify, Reject.");
         }
 
-        if (isReject && string.IsNullOrWhiteSpace(request.Comment))
+        var normalizedAction = NormalizeActionType(step.ActionType);
+
+        if (normalizedAction == "Məlumatlandırma")
+        {
+            if (isReject)
+            {
+                return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                    false,
+                    StatusCodes.Status400BadRequest,
+                    ErrorMessage: "'Məlumatlandırma' mərhələsində rədd etmə və ya geri qaytarma əməliyyatı mümkün deyil.");
+            }
+
+            if (request.UseDigitalSignature)
+            {
+                return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                    false,
+                    StatusCodes.Status400BadRequest,
+                    ErrorMessage: "'Məlumatlandırma' mərhələsində elektron imza tələb olunmur və tətbiq edilə bilməz.");
+            }
+
+            if (!isNotifyDecision)
+            {
+                return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                    false,
+                    StatusCodes.Status400BadRequest,
+                    ErrorMessage: "'Məlumatlandırma' mərhələsi üçün yalnız 'Məlumatı qəbul etdim' (Notify) əməliyyatı icazəlidir.");
+            }
+        }
+        else if (normalizedAction == "İmza")
+        {
+            if (!isReject && (!isSignDecision || !request.UseDigitalSignature))
+            {
+                return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                    false,
+                    StatusCodes.Status400BadRequest,
+                    ErrorMessage: "'İmza' mərhələsi üçün yalnız Elektron İmza (SİMA / Asan İmza) ilə imzalama (Sign) və ya geri qaytarma (Reject) icazəlidir.");
+            }
+        }
+        else if (normalizedAction == "Rəy")
+        {
+            if (!isReject)
+            {
+                if (request.UseDigitalSignature)
+                {
+                    return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                        false,
+                        StatusCodes.Status400BadRequest,
+                        ErrorMessage: "'Rəy' mərhələsində elektron imza tətbiq edilmir; yalnız 'Rəyi təsdiqlə' (Review) və ya 'Geri qaytar' (Reject) icazəlidir.");
+                }
+
+                if (!isReviewDecision)
+                {
+                    return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                        false,
+                        StatusCodes.Status400BadRequest,
+                        ErrorMessage: "'Rəy' mərhələsi üçün yalnız 'Rəyi təsdiqlə' (Review) və ya 'Geri qaytar' (Reject) əməliyyatı icazəlidir.");
+                }
+            }
+        }
+        else
+        {
+            // Razılıq (Approve) və legacy Viza/Razılaşdırma/Təsdiq
+            if (!isReject)
+            {
+                if (request.UseDigitalSignature)
+                {
+                    return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                        false,
+                        StatusCodes.Status400BadRequest,
+                        ErrorMessage: "'Razılıq' mərhələsində elektron imza tətbiq edilmir; yalnız 'Razılıq ver' (Approve) və ya 'Rədd et / Geri qaytar' (Reject) icazəlidir.");
+                }
+
+                if (!isApproveDecision)
+                {
+                    return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                        false,
+                        StatusCodes.Status400BadRequest,
+                        ErrorMessage: "'Razılıq' mərhələsi üçün yalnız 'Razılıq ver' (Approve) və ya 'Rədd et / Geri qaytar' (Reject) əməliyyatı icazəlidir.");
+                }
+            }
+        }
+
+        if (normalizedAction != "Məlumatlandırma" && string.IsNullOrWhiteSpace(request.Comment))
         {
             return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
                 false,
                 StatusCodes.Status400BadRequest,
-                ErrorMessage: "Geri qaytarma / imtina zamanı əsaslandırma qeydi mütləq daxil edilməlidir.");
+                ErrorMessage: isReject
+                    ? "Geri qaytarma / imtina zamanı əsaslandırma qeydi mütləq daxil edilməlidir."
+                    : "Təsdiq, rəy və ya imza əməliyyatı üçün rəy mətni mütləq daxil edilməlidir.");
         }
 
-        if (isApprove && step.ActionType == "İmza" && !request.UseDigitalSignature)
-        {
-            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
-                false,
-                StatusCodes.Status400BadRequest,
-                ErrorMessage: "'İmza' mərhələsi üçün Elektron İmza (SİMA / Asan İmza) ilə təsdiq tələb olunur.");
-        }
-
+        var isPositiveCompletion = !isReject;
         var now = DateTime.UtcNow;
         var oldDocStatus = document.Status;
-        step.Comment = string.IsNullOrWhiteSpace(request.Comment) ? null : request.Comment.Trim();
+        step.Comment = string.IsNullOrWhiteSpace(request.Comment)
+            ? (normalizedAction == "Məlumatlandırma" ? "Tanış oldum / Məlumatı qəbul etdim" : null)
+            : request.Comment.Trim();
         step.DecisionAt = now;
 
-        if (isApprove)
+        if (isPositiveCompletion)
         {
             if (request.UseDigitalSignature)
             {
@@ -374,7 +486,11 @@ public class WorkflowService : IWorkflowService
                 step.SignedAt = now;
                 step.Status = "İmzalandı";
             }
-            else if (step.ActionType == "Rəy")
+            else if (normalizedAction == "Məlumatlandırma")
+            {
+                step.Status = "Tanış olundu";
+            }
+            else if (normalizedAction == "Rəy")
             {
                 step.Status = "Rəy verildi";
             }
@@ -385,9 +501,11 @@ public class WorkflowService : IWorkflowService
 
             var auditAction = step.IsDigitallySigned
                 ? DocumentConstants.AuditActions.WorkflowSigned
-                : step.ActionType == "Rəy"
-                    ? DocumentConstants.AuditActions.WorkflowReviewed
-                    : DocumentConstants.AuditActions.WorkflowApproved;
+                : normalizedAction == "Məlumatlandırma"
+                    ? DocumentConstants.AuditActions.WorkflowNotified
+                    : normalizedAction == "Rəy"
+                        ? DocumentConstants.AuditActions.WorkflowReviewed
+                        : DocumentConstants.AuditActions.WorkflowApproved;
 
             var commentSuffix = string.IsNullOrWhiteSpace(step.Comment)
                 ? string.Empty
@@ -404,7 +522,6 @@ public class WorkflowService : IWorkflowService
 
             if (remainingPeersInStage.Count > 0)
             {
-                document.AssignedToUserId = remainingPeersInStage[0].ApproverUserId;
                 document.UpdatedAt = now;
 
                 _db.AuditLogs.Add(new AuditLog
@@ -446,10 +563,34 @@ public class WorkflowService : IWorkflowService
                         nextStep.DecisionAt = null;
                     }
 
-                    document.AssignedToUserId = nextStageSteps[0].ApproverUserId;
+                    document.CurrentVersion += 1;
                     document.UpdatedAt = now;
+                    document.QrCodeValue = DocumentService.BuildQrCodePayload(
+                        document.RegistrationNumber,
+                        document.RegistrationDate,
+                        document.DocumentType,
+                        document.Direction,
+                        document.Status,
+                        document.CurrentVersion);
 
                     var nextNames = string.Join(", ", nextStageSteps.Select(s => $"{s.StepTitle} ({s.ActionType})"));
+
+                    _db.DocumentVersions.Add(new DocumentVersion
+                    {
+                        DocumentId = document.Id,
+                        VersionNumber = document.CurrentVersion,
+                        Title = document.Title,
+                        Content = document.Content,
+                        DocumentType = document.DocumentType,
+                        Direction = document.Direction,
+                        Category = document.Category,
+                        NomenclatureCode = document.NomenclatureCode,
+                        Status = document.Status,
+                        Priority = document.Priority,
+                        ChangeNote = $"Mərhələ {step.StageNumber} ({step.StepTitle}) — {step.Status}{signSuffix}. Növbəti: {nextNames}",
+                        CreatedByUserId = currentUserId,
+                        CreatedAt = now
+                    });
 
                     _db.AuditLogs.Add(new AuditLog
                     {
@@ -467,13 +608,37 @@ public class WorkflowService : IWorkflowService
 
                     await _db.SaveChangesAsync(cancellationToken);
 
+                    var maxStage = document.ApprovalSteps.Max(s => s.StageNumber);
+                    var notifiedNextIds = new HashSet<int>();
                     foreach (var nextStep in nextStageSteps)
                     {
+                        notifiedNextIds.Add(nextStep.ApproverUserId);
+                        var isFinalStageTurn = nextStep.StageNumber == maxStage;
                         await _notificationService.NotifyUserAsync(
                             userId: nextStep.ApproverUserId,
-                            title: $"İndi sizin növbənizdir: {document.RegistrationNumber}",
-                            message: $"\"{document.Title}\" sənədi üzrə Mərhələ {nextStep.StageNumber} — '{nextStep.StepTitle}' ({nextStep.ActionType}) üçün növbə sizdədir.",
-                            type: nextStep.ActionType == "İmza" ? "Signature" : "Approval",
+                            title: isFinalStageTurn
+                                ? $"Yekun qərar növbəsi sizdədir: {document.RegistrationNumber}"
+                                : $"İndi sizin növbənizdir: {document.RegistrationNumber}",
+                            message: isFinalStageTurn
+                                ? $"\"{document.Title}\" sənədinin bütün ara mərhələləri tamamlandı. Yekun mərhələ ('{nextStep.StepTitle}' — {nextStep.ActionType}) üçün növbə sizdədir."
+                                : $"\"{document.Title}\" sənədi üzrə Mərhələ {nextStep.StageNumber} — '{nextStep.StepTitle}' ({nextStep.ActionType}) üçün növbə sizdədir.",
+                            type: nextStep.ActionType == "İmza"
+                                ? "Signature"
+                                : nextStep.ActionType == "Məlumatlandırma"
+                                    ? "Document"
+                                    : "Approval",
+                            documentId: document.Id,
+                            actionUrl: $"/documents/{document.Id}",
+                            cancellationToken: cancellationToken);
+                    }
+
+                    if (document.CreatedByUserId != currentUserId && !notifiedNextIds.Contains(document.CreatedByUserId))
+                    {
+                        await _notificationService.NotifyUserAsync(
+                            userId: document.CreatedByUserId,
+                            title: $"Marşrut mərhələsi tamamlandı: {document.RegistrationNumber}",
+                            message: $"\"{document.Title}\" sənədində Mərhələ {step.StageNumber} ('{step.StepTitle}') tamamlandı ({step.Status}) və növbəti mərhələyə ({nextNames}) ötürüldü.",
+                            type: step.IsDigitallySigned ? "Signature" : "Approval",
                             documentId: document.Id,
                             actionUrl: $"/documents/{document.Id}",
                             cancellationToken: cancellationToken);
@@ -586,7 +751,6 @@ public class WorkflowService : IWorkflowService
                 // Let's handle that cleanly: keep step.Status = "Geri qaytarıldı" on the rejected step and allow re-activation!
                 // Actually, let's check nextStageNumber query above: let's include "Geri qaytarıldı" in re-activatable statuses!
                 document.Status = "Razılaşdırmada";
-                document.AssignedToUserId = prevSteps[0].ApproverUserId;
                 document.CurrentVersion += 1;
                 document.UpdatedAt = now;
                 document.QrCodeValue = DocumentService.BuildQrCodePayload(
@@ -630,12 +794,26 @@ public class WorkflowService : IWorkflowService
 
                 await _db.SaveChangesAsync(cancellationToken);
 
+                var notifiedPrevIds = new HashSet<int>();
                 foreach (var prev in prevSteps)
                 {
+                    notifiedPrevIds.Add(prev.ApproverUserId);
                     await _notificationService.NotifyUserAsync(
                         userId: prev.ApproverUserId,
                         title: $"Sənəd əvvəlki mərhələyə geri qaytarıldı: {document.RegistrationNumber}",
                         message: $"\"{document.Title}\" sənədi '{step.StepTitle}' tərəfindən yenidən baxılması üçün sizə geri qaytarıldı. Səbəb: {step.Comment}",
+                        type: "Approval",
+                        documentId: document.Id,
+                        actionUrl: $"/documents/{document.Id}",
+                        cancellationToken: cancellationToken);
+                }
+
+                if (document.CreatedByUserId != currentUserId && !notifiedPrevIds.Contains(document.CreatedByUserId))
+                {
+                    await _notificationService.NotifyUserAsync(
+                        userId: document.CreatedByUserId,
+                        title: $"Sənəd əvvəlki mərhələyə geri qaytarıldı: {document.RegistrationNumber}",
+                        message: $"\"{document.Title}\" sənədi Mərhələ {step.StageNumber} ('{step.StepTitle}') tərəfindən Mərhələ {previousStageNumber.Value}-ə geri qaytarıldı. Səbəb: {step.Comment}",
                         type: "Approval",
                         documentId: document.Id,
                         actionUrl: $"/documents/{document.Id}",
@@ -655,7 +833,6 @@ public class WorkflowService : IWorkflowService
                 }
 
                 document.Status = "Qaralama";
-                document.AssignedToUserId = document.CreatedByUserId;
                 document.CurrentVersion += 1;
                 document.UpdatedAt = now;
                 document.QrCodeValue = DocumentService.BuildQrCodePayload(
@@ -717,6 +894,607 @@ public class WorkflowService : IWorkflowService
         return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(true, StatusCodes.Status200OK, updatedSteps);
     }
 
+    public async Task<ServiceResult<IReadOnlyList<ApprovalStepDto>>> ForwardDocumentAsync(
+        int documentId,
+        ForwardDocumentRequest request,
+        int currentUserId,
+        string? ipAddress,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.Note))
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                false,
+                StatusCodes.Status400BadRequest,
+                ErrorMessage: "Yönləndirmə qeydi / səbəbi mütləq daxil edilməlidir.");
+        }
+
+        if (request.TargetUserId == currentUserId)
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                false,
+                StatusCodes.Status400BadRequest,
+                ErrorMessage: "Sənədi özünüzə yönləndirə bilməzsiniz. Başqa əməkdaş seçin.");
+        }
+
+        var document = await _db.Documents
+            .Include(d => d.ApprovalSteps)
+            .FirstOrDefaultAsync(d => d.Id == documentId, cancellationToken);
+
+        if (document is null)
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(false, StatusCodes.Status404NotFound, ErrorMessage: "Sənəd tapılmadı.");
+        }
+
+        var myActiveStep = document.ApprovalSteps
+            .Where(s => s.Status == "Aktiv" && s.ApproverUserId == currentUserId)
+            .OrderBy(s => s.StageNumber)
+            .ThenBy(s => s.StepOrder)
+            .FirstOrDefault();
+
+        var canForward = myActiveStep is not null ||
+                         document.AssignedToUserId == currentUserId ||
+                         document.CreatedByUserId == currentUserId;
+
+        if (!canForward)
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                false,
+                StatusCodes.Status403Forbidden,
+                ErrorMessage: "Sənədi yalnız cari mərhələdəki məsul şəxs, təyin edilmiş icraçı və ya sənədin müəllifi yönləndirə bilər.");
+        }
+
+        var targetUser = await _db.Users
+            .AsNoTracking()
+            .Include(u => u.Role)
+            .Include(u => u.Department)
+            .FirstOrDefaultAsync(u => u.Id == request.TargetUserId && u.IsActive, cancellationToken);
+
+        if (targetUser is null)
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                false,
+                StatusCodes.Status400BadRequest,
+                ErrorMessage: "Seçilmiş hədəf əməkdaş tapılmadı və ya deaktivdir.");
+        }
+
+        var actor = await _db.Users
+            .AsNoTracking()
+            .FirstOrDefaultAsync(u => u.Id == currentUserId, cancellationToken);
+        var actorName = actor?.FullName ?? $"İstifadəçi #{currentUserId}";
+
+        var now = DateTime.UtcNow;
+        var note = request.Note.Trim();
+        var oldStatus = document.Status;
+        string details;
+
+        if (myActiveStep is not null)
+        {
+            myActiveStep.ApproverUserId = targetUser.Id;
+            myActiveStep.Comment = $"Yönləndirildi ({actorName} → {targetUser.FullName}): {note}";
+            var maxStage = document.ApprovalSteps.Max(s => s.StageNumber);
+            if (myActiveStep.StageNumber == maxStage)
+            {
+                document.AssignedToUserId = targetUser.Id;
+            }
+            details = $"Mərhələ {myActiveStep.StageNumber} ('{myActiveStep.StepTitle}' / {myActiveStep.ActionType}) {actorName} tərəfindən {targetUser.FullName} ({targetUser.Role.Name} / {targetUser.Department.Code}) əməkdaşına yönləndirildi. Qeyd: {note}";
+        }
+        else
+        {
+            document.AssignedToUserId = targetUser.Id;
+            details = $"Sənəd üzrə məsul icraçı {actorName} tərəfindən {targetUser.FullName} ({targetUser.Role.Name} / {targetUser.Department.Code}) əməkdaşına yönləndirildi. Qeyd: {note}";
+        }
+
+        document.CurrentVersion += 1;
+        document.UpdatedAt = now;
+        document.QrCodeValue = DocumentService.BuildQrCodePayload(
+            document.RegistrationNumber,
+            document.RegistrationDate,
+            document.DocumentType,
+            document.Direction,
+            document.Status,
+            document.CurrentVersion);
+
+        _db.DocumentVersions.Add(new DocumentVersion
+        {
+            DocumentId = document.Id,
+            VersionNumber = document.CurrentVersion,
+            Title = document.Title,
+            Content = document.Content,
+            DocumentType = document.DocumentType,
+            Direction = document.Direction,
+            Category = document.Category,
+            NomenclatureCode = document.NomenclatureCode,
+            Status = document.Status,
+            Priority = document.Priority,
+            ChangeNote = details,
+            CreatedByUserId = currentUserId,
+            CreatedAt = now
+        });
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            DocumentId = document.Id,
+            UserId = currentUserId,
+            Action = DocumentConstants.AuditActions.WorkflowForwarded,
+            ActionDisplayName = DocumentConstants.AuditActions.GetDisplayName(DocumentConstants.AuditActions.WorkflowForwarded),
+            VersionNumber = document.CurrentVersion,
+            OldStatus = oldStatus,
+            NewStatus = document.Status,
+            Details = details,
+            IpAddress = ipAddress,
+            CreatedAt = now
+        });
+
+        await _db.SaveChangesAsync(cancellationToken);
+
+        await _notificationService.NotifyUserAsync(
+            userId: targetUser.Id,
+            title: $"Sənəd sizə yönləndirildi: {document.RegistrationNumber}",
+            message: $"\"{document.Title}\" sənədi {actorName} tərəfindən sizə yönləndirildi. Qeyd: {note}",
+            type: myActiveStep?.ActionType == "İmza" ? "Signature" : "Approval",
+            documentId: document.Id,
+            actionUrl: $"/documents/{document.Id}",
+            cancellationToken: cancellationToken);
+
+        if (document.CreatedByUserId != currentUserId && document.CreatedByUserId != targetUser.Id)
+        {
+            await _notificationService.NotifyUserAsync(
+                userId: document.CreatedByUserId,
+                title: $"Sənəd başqa əməkdaşa yönləndirildi: {document.RegistrationNumber}",
+                message: $"\"{document.Title}\" sənədi {actorName} tərəfindən {targetUser.FullName} əməkdaşına yönləndirildi.",
+                type: "Document",
+                documentId: document.Id,
+                actionUrl: $"/documents/{document.Id}",
+                cancellationToken: cancellationToken);
+        }
+
+        var steps = await LoadStepsAsync(document.Id, cancellationToken);
+        return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(true, StatusCodes.Status200OK, steps);
+    }
+
+    public async Task<ServiceResult<IReadOnlyList<ApprovalStepDto>>> AddWorkflowStepAsync(
+        int documentId,
+        AddWorkflowStepRequest request,
+        int currentUserId,
+        string? ipAddress,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.StepTitle))
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                false,
+                StatusCodes.Status400BadRequest,
+                ErrorMessage: "Mərhələ adı daxil edilməlidir.");
+        }
+
+        var document = await _db.Documents
+            .Include(d => d.ApprovalSteps)
+            .FirstOrDefaultAsync(d => d.Id == documentId, cancellationToken);
+
+        if (document is null)
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(false, StatusCodes.Status404NotFound, ErrorMessage: "Sənəd tapılmadı.");
+        }
+
+        var hasActiveStep = document.ApprovalSteps.Any(s => s.Status == "Aktiv" && s.ApproverUserId == currentUserId);
+        var canAddStep = hasActiveStep ||
+                         document.AssignedToUserId == currentUserId ||
+                         document.CreatedByUserId == currentUserId;
+
+        if (!canAddStep)
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                false,
+                StatusCodes.Status403Forbidden,
+                ErrorMessage: "Marşruta yeni mərhələ əlavə etmək üçün sənədin müəllifi, cari mərhələ iştirakçısı və ya təyin edilmiş icraçı olmalısınız.");
+        }
+
+        var targetUser = await _db.Users
+            .AsNoTracking()
+            .Include(u => u.Role)
+            .Include(u => u.Department)
+            .FirstOrDefaultAsync(u => u.Id == request.ApproverUserId && u.IsActive, cancellationToken);
+
+        if (targetUser is null)
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                false,
+                StatusCodes.Status400BadRequest,
+                ErrorMessage: "Seçilmiş əməkdaş tapılmadı və ya deaktivdir.");
+        }
+
+        var actor = await _db.Users
+            .AsNoTracking()
+            .FirstOrDefaultAsync(u => u.Id == currentUserId, cancellationToken);
+        var actorName = actor?.FullName ?? $"İstifadəçi #{currentUserId}";
+
+        var now = DateTime.UtcNow;
+        var oldStatus = document.Status;
+        var actionType = NormalizeActionType(request.ActionType);
+        var stepTitle = request.StepTitle.Trim();
+        var noteSuffix = string.IsNullOrWhiteSpace(request.Note) ? string.Empty : $" | Qeyd: {request.Note.Trim()}";
+
+        var existingOrdered = document.ApprovalSteps
+            .OrderBy(s => s.StageNumber)
+            .ThenBy(s => s.StepOrder)
+            .ToList();
+
+        var requestedPosition = string.IsNullOrWhiteSpace(request.Position)
+            ? "BeforeFinal"
+            : request.Position.Trim();
+
+        if (existingOrdered.Count > 0 &&
+            !string.Equals(requestedPosition, "End", StringComparison.OrdinalIgnoreCase) &&
+            document.AssignedToUserId.HasValue &&
+            request.ApproverUserId == document.AssignedToUserId.Value)
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                false,
+                StatusCodes.Status400BadRequest,
+                ErrorMessage: "Yekun məsul şəxs artıq marşrutun sonuncu mərhələsindədir; ara mərhələ kimi təkrar seçilə bilməz.");
+        }
+
+        int newStageNumber;
+        int newStepOrder;
+        string newStepStatus;
+
+        if (existingOrdered.Count == 0)
+        {
+            newStageNumber = 1;
+            newStepOrder = 1;
+            newStepStatus = "Aktiv";
+            document.Status = "Razılaşdırmada";
+            document.AssignedToUserId ??= targetUser.Id;
+        }
+        else
+        {
+            var activeSteps = existingOrdered.Where(s => s.Status == "Aktiv").ToList();
+            var anyActive = activeSteps.Count > 0;
+            var maxStage = existingOrdered.Max(s => s.StageNumber);
+            var finalStageSteps = existingOrdered.Where(s => s.StageNumber == maxStage).ToList();
+            var finalStageCompleted = finalStageSteps.All(s => IsCompletedStepStatus(s.Status));
+            var finalStageIsActive = finalStageSteps.Any(s => s.Status == "Aktiv");
+
+            if (string.Equals(requestedPosition, "End", StringComparison.OrdinalIgnoreCase) || finalStageCompleted)
+            {
+                newStageNumber = maxStage + 1;
+                newStepOrder = existingOrdered.Max(s => s.StepOrder) + 1;
+                newStepStatus = anyActive ? "Gözləyir" : "Aktiv";
+                document.AssignedToUserId = targetUser.Id;
+                if (!anyActive)
+                {
+                    document.Status = "Razılaşdırmada";
+                }
+            }
+            else if (string.Equals(requestedPosition, "AfterActive", StringComparison.OrdinalIgnoreCase) && anyActive && !finalStageIsActive)
+            {
+                var maxActiveStage = activeSteps.Max(s => s.StageNumber);
+                var insertAfterIndex = existingOrdered.FindLastIndex(s => s.StageNumber <= maxActiveStage);
+                newStageNumber = maxActiveStage + 1;
+                newStepOrder = insertAfterIndex + 2;
+                newStepStatus = "Gözləyir";
+
+                var toShift = existingOrdered.Skip(insertAfterIndex + 1).ToList();
+                if (toShift.Count > 0)
+                {
+                    foreach (var s in toShift)
+                    {
+                        s.StepOrder += 1000;
+                    }
+                    await _db.SaveChangesAsync(cancellationToken);
+
+                    foreach (var s in toShift)
+                    {
+                        s.StageNumber += 1;
+                        s.StepOrder = s.StepOrder - 1000 + 1;
+                    }
+                }
+            }
+            else
+            {
+                // Susmaya görə: Yekun məsul şəxsdən (sonuncu mərhələdən) dərhal əvvələ əlavə edilir
+                var firstFinalIndex = existingOrdered.FindIndex(s => s.StageNumber == maxStage);
+                newStageNumber = maxStage;
+                newStepOrder = firstFinalIndex + 1;
+
+                if (finalStageIsActive)
+                {
+                    // Yekun mərhələ hazırda aktiv idisə, yeni ara mərhələ aktiv olur, Yekun mərhələ gözləməyə keçir
+                    newStepStatus = "Aktiv";
+                    foreach (var fs in finalStageSteps)
+                    {
+                        if (fs.Status == "Aktiv")
+                        {
+                            fs.Status = "Gözləyir";
+                        }
+                    }
+                }
+                else
+                {
+                    newStepStatus = anyActive ? "Gözləyir" : "Aktiv";
+                    if (!anyActive)
+                    {
+                        document.Status = "Razılaşdırmada";
+                    }
+                }
+
+                var toShift = existingOrdered.Skip(firstFinalIndex).ToList();
+                if (toShift.Count > 0)
+                {
+                    foreach (var s in toShift)
+                    {
+                        s.StepOrder += 1000;
+                    }
+                    await _db.SaveChangesAsync(cancellationToken);
+
+                    foreach (var s in toShift)
+                    {
+                        s.StageNumber += 1;
+                        s.StepOrder = s.StepOrder - 1000 + 1;
+                    }
+                }
+            }
+        }
+
+        var addedStep = new DocumentApprovalStep
+        {
+            DocumentId = document.Id,
+            StepOrder = newStepOrder,
+            StageNumber = newStageNumber,
+            ExecutionMode = "Sequential",
+            StepTitle = stepTitle,
+            ActionType = actionType,
+            ApproverUserId = targetUser.Id,
+            Status = newStepStatus,
+            CreatedByUserId = currentUserId,
+            CreatedAt = now
+        };
+
+        _db.DocumentApprovalSteps.Add(addedStep);
+
+        document.CurrentVersion += 1;
+        document.UpdatedAt = now;
+        document.QrCodeValue = DocumentService.BuildQrCodePayload(
+            document.RegistrationNumber,
+            document.RegistrationDate,
+            document.DocumentType,
+            document.Direction,
+            document.Status,
+            document.CurrentVersion);
+
+        var details = $"Marşruta yeni mərhələ əlavə edildi (Mərhələ {newStageNumber}: '{stepTitle}' — {actionType} → {targetUser.FullName} [{targetUser.Role.Name} / {targetUser.Department.Code}], əlavə edən: {actorName}){noteSuffix}";
+
+        _db.DocumentVersions.Add(new DocumentVersion
+        {
+            DocumentId = document.Id,
+            VersionNumber = document.CurrentVersion,
+            Title = document.Title,
+            Content = document.Content,
+            DocumentType = document.DocumentType,
+            Direction = document.Direction,
+            Category = document.Category,
+            NomenclatureCode = document.NomenclatureCode,
+            Status = document.Status,
+            Priority = document.Priority,
+            ChangeNote = details,
+            CreatedByUserId = currentUserId,
+            CreatedAt = now
+        });
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            DocumentId = document.Id,
+            UserId = currentUserId,
+            Action = DocumentConstants.AuditActions.WorkflowStepAdded,
+            ActionDisplayName = DocumentConstants.AuditActions.GetDisplayName(DocumentConstants.AuditActions.WorkflowStepAdded),
+            VersionNumber = document.CurrentVersion,
+            OldStatus = oldStatus,
+            NewStatus = document.Status,
+            Details = details,
+            IpAddress = ipAddress,
+            CreatedAt = now
+        });
+
+        await _db.SaveChangesAsync(cancellationToken);
+
+        await _notificationService.NotifyUserAsync(
+            userId: targetUser.Id,
+            title: newStepStatus == "Aktiv"
+                ? $"İndi sizin növbənizdir: {document.RegistrationNumber}"
+                : $"Marşruta yeni mərhələ kimi əlavə edildiniz: {document.RegistrationNumber}",
+            message: newStepStatus == "Aktiv"
+                ? $"\"{document.Title}\" sənədi üzrə Mərhələ {newStageNumber} — '{stepTitle}' ({actionType}) üçün növbə sizdədir."
+                : $"\"{document.Title}\" sənədinin marşrutuna {actorName} tərəfindən Mərhələ {newStageNumber} ('{stepTitle}' — {actionType}) kimi əlavə edildiniz. Növbəniz çatdıqda bildiriş alacaqsınız.",
+            type: actionType == "İmza" ? "Signature" : "Approval",
+            documentId: document.Id,
+            actionUrl: $"/documents/{document.Id}",
+            cancellationToken: cancellationToken);
+
+        if (document.CreatedByUserId != currentUserId && document.CreatedByUserId != targetUser.Id)
+        {
+            await _notificationService.NotifyUserAsync(
+                userId: document.CreatedByUserId,
+                title: $"Marşruta yeni mərhələ əlavə edildi: {document.RegistrationNumber}",
+                message: $"\"{document.Title}\" sənədinin marşrutuna {actorName} tərəfindən Mərhələ {newStageNumber} ('{stepTitle}' → {targetUser.FullName}) əlavə edildi.",
+                type: "Approval",
+                documentId: document.Id,
+                actionUrl: $"/documents/{document.Id}",
+                cancellationToken: cancellationToken);
+        }
+
+        var steps = await LoadStepsAsync(document.Id, cancellationToken);
+        return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(true, StatusCodes.Status201Created, steps);
+    }
+
+    public async Task<ServiceResult<IReadOnlyList<ApprovalStepDto>>> UpdateWorkflowStepAsync(
+        int documentId,
+        int stepId,
+        UpdateWorkflowStepRequest request,
+        int currentUserId,
+        string? ipAddress,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.StepTitle))
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                false,
+                StatusCodes.Status400BadRequest,
+                ErrorMessage: "Mərhələ adı daxil edilməlidir.");
+        }
+
+        var document = await _db.Documents
+            .Include(d => d.ApprovalSteps)
+            .FirstOrDefaultAsync(d => d.Id == documentId, cancellationToken);
+
+        if (document is null)
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(false, StatusCodes.Status404NotFound, ErrorMessage: "Sənəd tapılmadı.");
+        }
+
+        var step = document.ApprovalSteps.FirstOrDefault(s => s.Id == stepId);
+        if (step is null)
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(false, StatusCodes.Status404NotFound, ErrorMessage: "Marşrut mərhələsi tapılmadı.");
+        }
+
+        if (IsCompletedStepStatus(step.Status) || step.Status == "Ləğv edildi")
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                false,
+                StatusCodes.Status400BadRequest,
+                ErrorMessage: "Artıq tamamlanmış və ya ləğv edilmiş mərhələ redaktə edilə bilməz.");
+        }
+
+        var isAuthorized = document.CreatedByUserId == currentUserId ||
+                           document.AssignedToUserId == currentUserId ||
+                           (step.Status == "Aktiv" && step.ApproverUserId == currentUserId);
+
+        if (!isAuthorized)
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                false,
+                StatusCodes.Status403Forbidden,
+                ErrorMessage: "Bu mərhələni redaktə etmək üçün sənədin müəllifi və ya səlahiyyətli icraçı olmalısınız.");
+        }
+
+        var targetUser = await _db.Users
+            .AsNoTracking()
+            .Include(u => u.Role)
+            .Include(u => u.Department)
+            .FirstOrDefaultAsync(u => u.Id == request.ApproverUserId && u.IsActive, cancellationToken);
+
+        if (targetUser is null)
+        {
+            return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(
+                false,
+                StatusCodes.Status400BadRequest,
+                ErrorMessage: "Seçilmiş əməkdaş tapılmadı və ya deaktivdir.");
+        }
+
+        var actor = await _db.Users
+            .AsNoTracking()
+            .FirstOrDefaultAsync(u => u.Id == currentUserId, cancellationToken);
+        var actorName = actor?.FullName ?? $"İstifadəçi #{currentUserId}";
+
+        var oldTitle = step.StepTitle;
+        var oldActionType = step.ActionType;
+        var oldApproverId = step.ApproverUserId;
+
+        var newTitle = request.StepTitle.Trim();
+        var newActionType = NormalizeActionType(request.ActionType);
+        var now = DateTime.UtcNow;
+
+        step.StepTitle = newTitle;
+        step.ActionType = newActionType;
+        step.ApproverUserId = targetUser.Id;
+
+        var maxStageForUpdate = document.ApprovalSteps.Max(s => s.StageNumber);
+        if (step.StageNumber == maxStageForUpdate)
+        {
+            document.AssignedToUserId = targetUser.Id;
+        }
+
+        document.CurrentVersion += 1;
+        document.UpdatedAt = now;
+        document.QrCodeValue = DocumentService.BuildQrCodePayload(
+            document.RegistrationNumber,
+            document.RegistrationDate,
+            document.DocumentType,
+            document.Direction,
+            document.Status,
+            document.CurrentVersion);
+
+        var details = $"Mərhələ {step.StageNumber} redaktə edildi ({actorName}): '{oldTitle}' ({oldActionType}) → '{newTitle}' ({newActionType}) | Məsul əməkdaş: {targetUser.FullName} ({targetUser.Role.Name} / {targetUser.Department.Code}).";
+
+        _db.DocumentVersions.Add(new DocumentVersion
+        {
+            DocumentId = document.Id,
+            VersionNumber = document.CurrentVersion,
+            Title = document.Title,
+            Content = document.Content,
+            DocumentType = document.DocumentType,
+            Direction = document.Direction,
+            Category = document.Category,
+            NomenclatureCode = document.NomenclatureCode,
+            Status = document.Status,
+            Priority = document.Priority,
+            ChangeNote = details,
+            CreatedByUserId = currentUserId,
+            CreatedAt = now
+        });
+
+        _db.AuditLogs.Add(new AuditLog
+        {
+            DocumentId = document.Id,
+            UserId = currentUserId,
+            Action = DocumentConstants.AuditActions.WorkflowStepUpdated,
+            ActionDisplayName = DocumentConstants.AuditActions.GetDisplayName(DocumentConstants.AuditActions.WorkflowStepUpdated),
+            VersionNumber = document.CurrentVersion,
+            OldStatus = document.Status,
+            NewStatus = document.Status,
+            Details = details,
+            IpAddress = ipAddress,
+            CreatedAt = now
+        });
+
+        await _db.SaveChangesAsync(cancellationToken);
+
+        if (targetUser.Id != oldApproverId || newActionType != oldActionType)
+        {
+            await _notificationService.NotifyUserAsync(
+                userId: targetUser.Id,
+                title: step.Status == "Aktiv"
+                    ? $"İndi sizin növbənizdir: {document.RegistrationNumber}"
+                    : $"Marşrut mərhələsi yeniləndi: {document.RegistrationNumber}",
+                message: step.Status == "Aktiv"
+                    ? $"\"{document.Title}\" sənədi üzrə Mərhələ {step.StageNumber} ('{newTitle}' — {newActionType}) üzrə növbə sizdədir."
+                    : $"\"{document.Title}\" sənədinin marşrutunda Mərhələ {step.StageNumber} ('{newTitle}' — {newActionType}) sizin adınıza yeniləndi.",
+                type: newActionType == "İmza" ? "Signature" : newActionType == "Məlumatlandırma" ? "Document" : "Approval",
+                documentId: document.Id,
+                actionUrl: $"/documents/{document.Id}",
+                cancellationToken: cancellationToken);
+        }
+
+        if (document.CreatedByUserId != currentUserId && document.CreatedByUserId != targetUser.Id)
+        {
+            await _notificationService.NotifyUserAsync(
+                userId: document.CreatedByUserId,
+                title: $"Marşrut mərhələsi redaktə edildi: {document.RegistrationNumber}",
+                message: $"\"{document.Title}\" sənədində Mərhələ {step.StageNumber} {actorName} tərəfindən yeniləndi: '{newTitle}' ({newActionType}) → {targetUser.FullName}.",
+                type: "Approval",
+                documentId: document.Id,
+                actionUrl: $"/documents/{document.Id}",
+                cancellationToken: cancellationToken);
+        }
+
+        var steps = await LoadStepsAsync(document.Id, cancellationToken);
+        return new ServiceResult<IReadOnlyList<ApprovalStepDto>>(true, StatusCodes.Status200OK, steps);
+    }
+
+    public static bool IsCompletedStepStatus(string? status) =>
+        status is "Təsdiqləndi" or "İmzalandı" or "Rəy verildi" or "Tanış olundu";
+
     public static (string CertificateSerial, string SignatureHash) GenerateMockDigitalSignature(
         Document document,
         DocumentApprovalStep step,
@@ -737,7 +1515,7 @@ public class WorkflowService : IWorkflowService
         return (certSerial, sigHash);
     }
 
-    private static string NormalizeActionType(string? raw)
+    public static string NormalizeActionType(string? raw)
     {
         var value = raw?.Trim() ?? string.Empty;
         return value switch
@@ -745,6 +1523,7 @@ public class WorkflowService : IWorkflowService
             "Razılıq" or "Approve" => "Razılıq",
             "Rəy" or "Rəy/Məlumat" or "Review" => "Rəy",
             "İmza" or "Sign" => "İmza",
+            "Məlumatlandırma" or "Notify" or "Acknowledge" or "Məlumat" => "Məlumatlandırma",
             "Viza" or "Razılaşdırma" or "Təsdiq" => value,
             _ => "Razılıq"
         };

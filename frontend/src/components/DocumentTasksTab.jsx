@@ -68,8 +68,6 @@ export default function DocumentTasksTab({ document, onDocumentChanged }) {
         setTasks(taskRes.items || [])
         const userList = meta?.users || []
         setUsers(userList)
-        const icraci = userList.find((u) => u.role === 'İcraçı') || userList[0]
-        if (icraci) setAssignedToUserId(String(icraci.id))
       })
       .catch((err) => {
         if (active) setError(err.response?.data?.message || 'Tapşırıqlar yüklənə bilmədi.')
@@ -110,6 +108,7 @@ export default function DocumentTasksTab({ document, onDocumentChanged }) {
       })
       setTasks((prev) => [created, ...prev])
       setResolutionText('')
+      setAssignedToUserId('')
       setShowCreate(false)
       setSuccessMsg('Dərkənar və icra tapşırığı təyin edildi, icraçıya bildiriş göndərildi.')
       onDocumentChanged?.()
@@ -235,11 +234,11 @@ export default function DocumentTasksTab({ document, onDocumentChanged }) {
                 Məsul icraçı <span className="text-rose-500">*</span>
               </label>
               <select
-                required
                 value={assignedToUserId}
                 onChange={(e) => setAssignedToUserId(e.target.value)}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs focus:border-dgk-accent focus:outline-none"
               >
+                <option value="">— Seçin —</option>
                 {users.map((u) => (
                   <option key={u.id} value={u.id}>
                     {u.fullName} ({u.role} / {u.departmentCode})

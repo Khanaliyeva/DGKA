@@ -15,6 +15,7 @@ import {
   markAllNotificationsAsRead,
   markNotificationAsRead,
 } from '../api/workflow'
+import { useAuth } from '../context/useAuth'
 import { formatDateTime } from '../utils/documentBadges'
 
 const TYPE_ICONS = {
@@ -27,6 +28,7 @@ const TYPE_ICONS = {
 
 export default function NotificationBell() {
   const navigate = useNavigate()
+  const { user } = useAuth()
   const panelRef = useRef(null)
 
   const [open, setOpen] = useState(false)
@@ -34,8 +36,9 @@ export default function NotificationBell() {
   const [items, setItems] = useState([])
   const [loading, setLoading] = useState(false)
 
-  // Initial unread count + 30s background polling
+  // Fetch unread count per active user + 15s polling + instant event sync
   useEffect(() => {
+    if (!user?.id) return
     let active = true
 
     const fetchUnread = () => {
@@ -49,13 +52,15 @@ export default function NotificationBell() {
     }
 
     fetchUnread()
-    const intervalId = window.setInterval(fetchUnread, 30000)
+    const intervalId = window.setInterval(fetchUnread, 15000)
+    window.addEventListener('dgk:notifications-updated', fetchUnread)
 
     return () => {
       active = false
       window.clearInterval(intervalId)
+      window.removeEventListener('dgk:notifications-updated', fetchUnread)
     }
-  }, [])
+  }, [user?.id])
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -92,6 +97,7 @@ export default function NotificationBell() {
           prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n))
         )
         setUnreadCount((c) => Math.max(0, c - 1))
+        window.dispatchEvent(new Event('dgk:notifications-updated'))
       } catch {
         // continue navigation anyway
       }
@@ -107,6 +113,7 @@ export default function NotificationBell() {
       await markAllNotificationsAsRead()
       setItems((prev) => prev.map((n) => ({ ...n, isRead: true })))
       setUnreadCount(0)
+      window.dispatchEvent(new Event('dgk:notifications-updated'))
     } catch {
       // ignore
     }

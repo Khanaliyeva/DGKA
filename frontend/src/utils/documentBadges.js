@@ -13,6 +13,22 @@ export const DOCUMENT_STATUSES = [
 
 export const DOCUMENT_PRIORITIES = ['Adi', 'Təcili', 'Məxfi']
 
+export const WORKFLOW_ACTION_OPTIONS = [
+  { value: 'Razılıq', label: 'Razılıq (Approve)' },
+  { value: 'Rəy', label: 'Rəy / Məlumat (Review)' },
+  { value: 'İmza', label: 'İmza (Sign)' },
+  { value: 'Məlumatlandırma', label: 'Məlumatlandırma (Notify)' },
+]
+
+export function isCompletedWorkflowStatus(status) {
+  return (
+    status === 'Təsdiqləndi' ||
+    status === 'İmzalandı' ||
+    status === 'Rəy verildi' ||
+    status === 'Tanış olundu'
+  )
+}
+
 export const STATUS_BADGE_STYLES = {
   Qaralama: 'bg-slate-100 text-slate-700 border-slate-200',
   Razılaşdırmada: 'bg-sky-100 text-sky-800 border-sky-200',
@@ -43,8 +59,12 @@ export const AUDIT_ACTION_STYLES = {
   WorkflowApproved: 'bg-emerald-100 text-emerald-800 border-emerald-200',
   WorkflowReviewed: 'bg-sky-100 text-sky-800 border-sky-200',
   WorkflowSigned: 'bg-teal-100 text-teal-800 border-teal-200',
+  WorkflowNotified: 'bg-cyan-100 text-cyan-800 border-cyan-200',
   WorkflowRejected: 'bg-rose-100 text-rose-800 border-rose-200',
   WorkflowReturned: 'bg-amber-100 text-amber-800 border-amber-200',
+  WorkflowForwarded: 'bg-cyan-100 text-cyan-800 border-cyan-200',
+  WorkflowStepAdded: 'bg-violet-100 text-violet-800 border-violet-200',
+  WorkflowStepUpdated: 'bg-indigo-100 text-indigo-800 border-indigo-200',
   TaskAssigned: 'bg-amber-100 text-amber-800 border-amber-200',
   TaskAccepted: 'bg-indigo-100 text-indigo-800 border-indigo-200',
   TaskUpdated: 'bg-sky-100 text-sky-800 border-sky-200',
@@ -54,6 +74,8 @@ export const AUDIT_ACTION_STYLES = {
   DocumentArchived: 'bg-indigo-100 text-indigo-800 border-indigo-200',
   DocumentRestored: 'bg-amber-100 text-amber-800 border-amber-200',
   ExternalIngested: 'bg-cyan-100 text-cyan-800 border-cyan-200',
+  PdfExported: 'bg-sky-100 text-sky-800 border-sky-200',
+  QrPdfOpened: 'bg-teal-100 text-teal-800 border-teal-200',
 }
 
 export function formatDate(value) {

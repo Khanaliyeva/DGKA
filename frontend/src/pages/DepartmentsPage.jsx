@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import {
   AlertCircle,
-  ArrowLeft,
   Building2,
   Check,
   CheckCircle2,
@@ -12,7 +12,6 @@ import {
   KeyRound,
   Mail,
   Plus,
-  Save,
   Search,
   Shield,
   UserMinus,
@@ -23,12 +22,15 @@ import {
 import {
   createAdminDepartment,
   createAdminUser,
+  getAdminRoles,
+  getAdminUsers,
   getDepartments,
   getDepartmentUsers,
   getRolesMatrix,
   removeAdminUser,
-  updateAdminUser,
 } from '../api/admin'
+import AllEmployeesTable from '../components/AllEmployeesTable'
+import EditEmployeeModal from '../components/EditEmployeeModal'
 import RbacMatrixSection from '../components/RbacMatrixSection'
 import { useAuth } from '../context/useAuth'
 import { evaluatePassword } from '../utils/passwordPolicy'
@@ -54,13 +56,35 @@ function getRoleBadgeStyle(roleName) {
   }
 }
 
-export default function DepartmentsPage() {
-  const { user: currentUser, hasPermission } = useAuth()
-  const canManageUsers = hasPermission('ManageUsers')
+export default function DepartmentsPage({ initialView = 'departments' }) {
+  const { user: currentUser, isAdmin, hasPermission } = useAuth()
+  const canManageUsers = isAdmin || hasPermission('ManageUsers')
 
-  const [activeView, setActiveView] = useState('departments') // 'departments' | 'rbac'
+  const [searchParams, setSearchParams] = useSearchParams()
+  const tabParam = searchParams.get('tab')
+  const activeView =
+    tabParam === 'users' && canManageUsers
+      ? 'users'
+      : tabParam === 'rbac'
+        ? 'rbac'
+        : tabParam === 'departments'
+          ? 'departments'
+          : initialView
+
+  const setActiveView = useCallback(
+    (nextView) => {
+      if (nextView === 'departments') {
+        setSearchParams({}, { replace: true })
+      } else {
+        setSearchParams({ tab: nextView }, { replace: true })
+      }
+    },
+    [setSearchParams]
+  )
+
   const [departments, setDepartments] = useState([])
   const [roles, setRoles] = useState([])
+  const [allUsers, setAllUsers] = useState([])
   const [query, setQuery] = useState('')
   const [loading, setLoading] = useState(true)
   const [pageFeedback, setPageFeedback] = useState({ type: '', text: '' })
@@ -72,17 +96,10 @@ export default function DepartmentsPage() {
   const [memberSearch, setMemberSearch] = useState('')
   const [modalFeedback, setModalFeedback] = useState({ type: '', text: '' })
 
-  // Inline member edit & remove confirmation inside members modal
-  const [editingMemberId, setEditingMemberId] = useState(null)
-  const [memberEditForm, setMemberEditForm] = useState({
-    roleId: '',
-    departmentId: '',
-    position: '',
-    isActive: true,
-  })
-  const [memberSavingId, setMemberSavingId] = useState(null)
+  // Remove confirmation & full edit modal state
   const [confirmRemoveMember, setConfirmRemoveMember] = useState(null)
   const [removingMemberId, setRemovingMemberId] = useState(null)
+  const [editingEmployee, setEditingEmployee] = useState(null)
 
   // Modal: Create New Department
   const [deptModalOpen, setDeptModalOpen] = useState(false)
@@ -114,26 +131,61 @@ export default function DepartmentsPage() {
   const [userErrorList, setUserErrorList] = useState([])
 
   const refreshDepartmentsAndRoles = useCallback(async () => {
-    const [deptsData, rolesData] = await Promise.all([getDepartments(), getRolesMatrix()])
-    setDepartments(deptsData || [])
-    setRoles(rolesData || [])
-    return { deptsData: deptsData || [], rolesData: rolesData || [] }
-  }, [])
+    const requests = [getDepartments(), getRolesMatrix()]
+    if (canManageUsers) requests.push(getAdminUsers())
+
+    const [deptsRes, rolesRes, usersRes] = await Promise.allSettled(requests)
+    const deptsData = deptsRes.status === 'fulfilled' ? deptsRes.value || [] : []
+    let rolesData = rolesRes.status === 'fulfilled' ? rolesRes.value || [] : []
+    const usersData = usersRes && usersRes.status === 'fulfilled' ? usersRes.value || [] : []
+
+    if (rolesRes.status === 'rejected' && canManageUsers) {
+      try {
+        rolesData = (await getAdminRoles()) || []
+      } catch {
+        rolesData = []
+      }
+    }
+
+    if (deptsRes.status === 'fulfilled') setDepartments(deptsData)
+    if (rolesData.length > 0) setRoles(rolesData)
+    if (canManageUsers && usersRes && usersRes.status === 'fulfilled') setAllUsers(usersData)
+    return { deptsData, rolesData, usersData }
+  }, [canManageUsers])
 
   useEffect(() => {
     let active = true
-    Promise.all([getDepartments(), getRolesMatrix()])
-      .then(([deptsData, rolesData]) => {
+    const requests = [getDepartments(), getRolesMatrix()]
+    if (canManageUsers) requests.push(getAdminUsers())
+
+    Promise.allSettled(requests)
+      .then(async ([deptsRes, rolesRes, usersRes]) => {
         if (!active) return
-        setDepartments(deptsData || [])
-        setRoles(rolesData || [])
-      })
-      .catch((err) => {
-        if (active) {
+
+        if (deptsRes.status === 'fulfilled') {
+          setDepartments(deptsRes.value || [])
+        } else {
           setPageFeedback({
             type: 'error',
-            text: err.response?.data?.message || 'Struktur bölmələri yüklənərkən xəta baş verdi.',
+            text:
+              deptsRes.reason?.response?.data?.message ||
+              'Struktur bölmələri yüklənərkən xəta baş verdi.',
           })
+        }
+
+        if (rolesRes.status === 'fulfilled') {
+          setRoles(rolesRes.value || [])
+        } else if (canManageUsers) {
+          try {
+            const fallbackRoles = await getAdminRoles()
+            if (active) setRoles(fallbackRoles || [])
+          } catch {
+            // Keep roles empty if backend not yet restarted
+          }
+        }
+
+        if (canManageUsers && usersRes && usersRes.status === 'fulfilled') {
+          setAllUsers(usersRes.value || [])
         }
       })
       .finally(() => {
@@ -142,13 +194,12 @@ export default function DepartmentsPage() {
     return () => {
       active = false
     }
-  }, [])
+  }, [canManageUsers])
 
   const openDepartmentMembers = async (dept) => {
     setSelectedDept(dept)
     setMembers([])
     setMemberSearch('')
-    setEditingMemberId(null)
     setConfirmRemoveMember(null)
     setModalFeedback({ type: '', text: '' })
     setMembersLoading(true)
@@ -176,61 +227,11 @@ export default function DepartmentsPage() {
 
   const closeDepartmentMembers = () => {
     setSelectedDept(null)
-    setEditingMemberId(null)
     setConfirmRemoveMember(null)
     setModalFeedback({ type: '', text: '' })
   }
 
-  // ==================== INLINE MEMBER EDIT & REMOVE ====================
-
-  const startEditMember = (member) => {
-    setConfirmRemoveMember(null)
-    setModalFeedback({ type: '', text: '' })
-    setEditingMemberId(member.id)
-    setMemberEditForm({
-      roleId: String(member.roleId),
-      departmentId: String(member.departmentId),
-      position: member.position || '',
-      isActive: Boolean(member.isActive),
-    })
-  }
-
-  const handleSaveMemberEdit = async (member) => {
-    if (!selectedDept) return
-    setModalFeedback({ type: '', text: '' })
-    setMemberSavingId(member.id)
-    try {
-      const newDeptId = Number(memberEditForm.departmentId)
-      const newRoleId = Number(memberEditForm.roleId)
-      await updateAdminUser(member.id, {
-        roleId: newRoleId,
-        departmentId: newDeptId,
-        position: memberEditForm.position.trim() || null,
-        isActive: Boolean(memberEditForm.isActive),
-      })
-
-      setEditingMemberId(null)
-      const { deptsData } = await refreshDepartmentsAndRoles()
-      const updatedSelected = deptsData.find((d) => d.id === selectedDept.id)
-      if (updatedSelected) setSelectedDept(updatedSelected)
-      await refreshSelectedDeptMembers(selectedDept.id)
-
-      const movedDepartment = newDeptId !== selectedDept.id
-      setModalFeedback({
-        type: 'success',
-        text: movedDepartment
-          ? `${member.fullName} başqa struktur bölməsinə köçürüldü və siyahı yeniləndi.`
-          : `${member.fullName} üçün rol və bölmə məlumatları yeniləndi.`,
-      })
-    } catch (err) {
-      setModalFeedback({
-        type: 'error',
-        text: err.response?.data?.message || 'Əməkdaş məlumatları yenilənərkən xəta baş verdi.',
-      })
-    } finally {
-      setMemberSavingId(null)
-    }
-  }
+  // ==================== REMOVE MEMBER ====================
 
   const handleConfirmRemoveMember = async (member) => {
     if (!selectedDept) return
@@ -261,6 +262,13 @@ export default function DepartmentsPage() {
   // ==================== MODAL: CREATE NEW DEPARTMENT ====================
 
   const openCreateDeptModal = () => {
+    if (!canManageUsers) {
+      setPageFeedback({
+        type: 'error',
+        text: `Yeni struktur bölməsi əlavə etmək üçün Admin (ManageUsers) səlahiyyəti tələb olunur. Cari rolunuz: ${currentUser?.roleDisplayName || currentUser?.role || 'Naməlum'}.`,
+      })
+      return
+    }
     setDeptForm({ code: '', name: '', description: '' })
     setDeptTouched({ code: false, name: false })
     setDeptError('')
@@ -307,6 +315,13 @@ export default function DepartmentsPage() {
   // ==================== MODAL: CREATE NEW EMPLOYEE ====================
 
   const openCreateUserModal = (preselectedDepartmentId = null) => {
+    if (!canManageUsers) {
+      setPageFeedback({
+        type: 'error',
+        text: `Yeni əməkdaş əlavə etmək üçün Admin (ManageUsers) səlahiyyəti tələb olunur. Cari rolunuz: ${currentUser?.roleDisplayName || currentUser?.role || 'Naməlum'}.`,
+      })
+      return
+    }
     const defaultRole =
       roles.find((r) => r.name.toLowerCase() === 'i̇craçı' || r.name === 'İcraçı') || roles[0]
     const defaultDeptId =
@@ -472,73 +487,101 @@ export default function DepartmentsPage() {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          {canManageUsers && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={openCreateDeptModal}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-dgk-navy px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-dgk-blue"
+              >
+                <Plus className="h-4 w-4" />
+                Yeni struktur bölməsi
+              </button>
+
+              <button
+                type="button"
+                onClick={() => openCreateUserModal(null)}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
+              >
+                <UserPlus className="h-4 w-4" />
+                Yeni əməkdaş
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Sub-view Switcher: Struktur Bölmələri / Bütün əməkdaşlar / Rollar və İcazələr (RBAC) */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setActiveView('departments')}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
+                activeView === 'departments'
+                  ? 'bg-dgk-navy text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+              }`}
+            >
+              <Building2 className="h-3.5 w-3.5" />
+              Struktur Bölmələri
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+                  activeView === 'departments' ? 'bg-white/20 text-white' : 'bg-white text-slate-600'
+                }`}
+              >
+                {departments.length}
+              </span>
+            </button>
+
             {canManageUsers && (
-              <>
-                <button
-                  type="button"
-                  onClick={openCreateDeptModal}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-dgk-navy px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-dgk-blue"
+              <button
+                type="button"
+                onClick={() => setActiveView('users')}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
+                  activeView === 'users'
+                    ? 'bg-dgk-navy text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                Bütün əməkdaşlar
+                <span
+                  className={`rounded-full px-1.5 py-0.5 text-[10px] ${
+                    activeView === 'users' ? 'bg-white/20 text-white' : 'bg-white text-slate-600'
+                  }`}
                 >
-                  <Plus className="h-4 w-4" />
-                  Yeni struktur bölməsi
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openCreateUserModal(null)}
-                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-emerald-700"
-                >
-                  <UserPlus className="h-4 w-4" />
-                  Yeni əməkdaş
-                </button>
-              </>
+                  {allUsers.length || totalUsersCount}
+                </span>
+              </button>
             )}
 
             <button
               type="button"
-              onClick={() =>
-                setActiveView((prev) => (prev === 'rbac' ? 'departments' : 'rbac'))
-              }
-              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-semibold transition ${
+              onClick={() => setActiveView('rbac')}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold transition ${
                 activeView === 'rbac'
-                  ? 'border-dgk-navy bg-dgk-navy/10 text-dgk-navy'
-                  : 'border-slate-300 bg-white text-slate-700 hover:border-dgk-navy/40 hover:bg-slate-50'
+                  ? 'bg-dgk-navy text-white shadow-xs'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200/70'
               }`}
             >
-              {activeView === 'rbac' ? (
-                <>
-                  <ArrowLeft className="h-4 w-4" />
-                  Struktur bölmələrinə qayıt
-                </>
-              ) : (
-                <>
-                  <KeyRound className="h-4 w-4 text-dgk-navy" />
-                  İmtiyazlar Cədvəli (RBAC)
-                </>
-              )}
+              <KeyRound className="h-3.5 w-3.5" />
+              Rollar və İcazələr (RBAC)
             </button>
           </div>
-        </div>
 
-        {/* Search bar (shown on Departments view) */}
-        {activeView === 'departments' && (
-          <div className="flex flex-col justify-between gap-3 border-t border-slate-100 pt-3.5 sm:flex-row sm:items-center">
-            <div className="relative w-full sm:max-w-sm">
+          {activeView === 'departments' && (
+            <div className="relative w-full sm:max-w-xs">
               <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Bölmə kodu, adı və ya təsviri üzrə axtar..."
-                className="w-full rounded-xl border border-slate-300 bg-slate-50/70 py-2 pr-4 pl-10 text-sm transition focus:border-dgk-accent focus:bg-white focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
+                placeholder="Bölmə kodu, adı və ya təsviri..."
+                className="w-full rounded-xl border border-slate-300 bg-slate-50/70 py-1.5 pr-4 pl-9 text-xs transition focus:border-dgk-accent focus:bg-white focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
               />
             </div>
-
-            <p className="text-xs text-slate-500">
-              Əməkdaş siyahısını görmək və idarə etmək üçün istənilən bölmə kartına klikləyin.
-            </p>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {/* Global Page Feedback */}
@@ -569,13 +612,29 @@ export default function DepartmentsPage() {
         </div>
       )}
 
-      {/* VIEW SWITCH: RBAC MATRIX vs DEPARTMENTS GRID */}
+      {/* VIEW SWITCH: RBAC MATRIX / ALL EMPLOYEES / DEPARTMENTS GRID */}
       {activeView === 'rbac' ? (
         <RbacMatrixSection
           roles={roles}
           setRoles={setRoles}
           canManageUsers={canManageUsers}
           loading={loading}
+        />
+      ) : activeView === 'users' && canManageUsers ? (
+        <AllEmployeesTable
+          users={allUsers}
+          setUsers={setAllUsers}
+          roles={roles}
+          departments={departments}
+          loading={loading}
+          currentUserId={currentUser?.id}
+          onOpenAddEmployee={() => openCreateUserModal(null)}
+          onEditEmployee={(emp) => setEditingEmployee(emp)}
+          onSaved={async (msg) => {
+            await refreshDepartmentsAndRoles()
+            setPageFeedback({ type: 'success', text: msg })
+          }}
+          onError={(msg) => setPageFeedback({ type: 'error', text: msg })}
         />
       ) : loading ? (
         <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-sm text-slate-500">
@@ -823,129 +882,7 @@ export default function DepartmentsPage() {
                     </thead>
                     <tbody className="divide-y divide-slate-100 bg-white">
                       {filteredMembers.map((member) => {
-                        const isEditing = editingMemberId === member.id
                         const isSelf = currentUser?.id === member.id
-
-                        if (isEditing) {
-                          return (
-                            <tr key={member.id} className="bg-sky-50/50">
-                              <td className="py-3 pl-4 pr-3 align-top">
-                                <p className="font-bold text-slate-900">{member.fullName}</p>
-                                <p className="mt-0.5 text-[11px] text-slate-500">{member.email}</p>
-                              </td>
-                              <td colSpan={4} className="px-3 py-3">
-                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                                  <div>
-                                    <label className="mb-1 block text-[10px] font-bold text-slate-500 uppercase">
-                                      Rol
-                                    </label>
-                                    <select
-                                      value={memberEditForm.roleId}
-                                      onChange={(e) =>
-                                        setMemberEditForm((prev) => ({
-                                          ...prev,
-                                          roleId: e.target.value,
-                                        }))
-                                      }
-                                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs font-semibold focus:border-dgk-accent focus:outline-none"
-                                    >
-                                      {roles.map((r) => (
-                                        <option key={r.id} value={r.id}>
-                                          {r.displayName || r.name}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-
-                                  <div>
-                                    <label className="mb-1 block text-[10px] font-bold text-slate-500 uppercase">
-                                      Struktur bölməsi
-                                    </label>
-                                    <select
-                                      value={memberEditForm.departmentId}
-                                      onChange={(e) =>
-                                        setMemberEditForm((prev) => ({
-                                          ...prev,
-                                          departmentId: e.target.value,
-                                        }))
-                                      }
-                                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
-                                    >
-                                      {departments.map((d) => (
-                                        <option key={d.id} value={d.id}>
-                                          {d.code} — {d.name}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  </div>
-
-                                  <div>
-                                    <label className="mb-1 block text-[10px] font-bold text-slate-500 uppercase">
-                                      Vəzifə
-                                    </label>
-                                    <input
-                                      type="text"
-                                      value={memberEditForm.position}
-                                      onChange={(e) =>
-                                        setMemberEditForm((prev) => ({
-                                          ...prev,
-                                          position: e.target.value,
-                                        }))
-                                      }
-                                      placeholder="Vəzifə..."
-                                      className="w-full rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
-                                    />
-                                  </div>
-
-                                  <div className="flex flex-col justify-end">
-                                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold">
-                                      <input
-                                        type="checkbox"
-                                        checked={memberEditForm.isActive}
-                                        onChange={(e) =>
-                                          setMemberEditForm((prev) => ({
-                                            ...prev,
-                                            isActive: e.target.checked,
-                                          }))
-                                        }
-                                        className="rounded accent-emerald-600"
-                                      />
-                                      <span
-                                        className={
-                                          memberEditForm.isActive
-                                            ? 'text-emerald-700'
-                                            : 'text-rose-600'
-                                        }
-                                      >
-                                        {memberEditForm.isActive ? 'Aktiv' : 'Deaktiv'}
-                                      </span>
-                                    </label>
-                                  </div>
-                                </div>
-                              </td>
-                              <td className="py-3 pl-3 pr-4 text-right align-middle">
-                                <div className="inline-flex items-center gap-1.5">
-                                  <button
-                                    type="button"
-                                    disabled={memberSavingId === member.id}
-                                    onClick={() => handleSaveMemberEdit(member)}
-                                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-dgk-navy px-2.5 py-1.5 font-semibold text-white hover:bg-dgk-blue disabled:opacity-60"
-                                  >
-                                    <Save className="h-3.5 w-3.5" />
-                                    {memberSavingId === member.id ? '...' : 'Saxla'}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => setEditingMemberId(null)}
-                                    className="cursor-pointer rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-600 hover:bg-slate-50"
-                                  >
-                                    Ləğv et
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          )
-                        }
 
                         return (
                           <tr key={member.id} className="transition hover:bg-slate-50/70">
@@ -1002,20 +939,17 @@ export default function DepartmentsPage() {
                                 <div className="inline-flex items-center gap-1.5">
                                   <button
                                     type="button"
-                                    onClick={() => startEditMember(member)}
-                                    title="Rolunu, bölməsini və ya vəzifəsini dəyiş"
+                                    onClick={() => setEditingEmployee(member)}
+                                    title="Əməkdaş məlumatlarını tam redaktə et"
                                     className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-dgk-navy transition hover:border-dgk-accent hover:bg-dgk-navy/5"
                                   >
                                     <Edit3 className="h-3 w-3" />
-                                    Dəyiş
+                                    Redaktə et
                                   </button>
                                   <button
                                     type="button"
                                     disabled={isSelf}
-                                    onClick={() => {
-                                      setEditingMemberId(null)
-                                      setConfirmRemoveMember(member)
-                                    }}
+                                    onClick={() => setConfirmRemoveMember(member)}
                                     title={
                                       isSelf
                                         ? 'Öz hesabınızı çıxara bilməzsiniz'
@@ -1437,6 +1371,27 @@ export default function DepartmentsPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* ==================== MODAL 4: EDIT EMPLOYEE ==================== */}
+      {editingEmployee && (
+        <EditEmployeeModal
+          key={editingEmployee.id}
+          employee={editingEmployee}
+          departments={departments}
+          roles={roles}
+          onClose={() => setEditingEmployee(null)}
+          onSaved={async (message) => {
+            const { deptsData } = await refreshDepartmentsAndRoles()
+            if (selectedDept) {
+              const updatedSelected = deptsData.find((d) => d.id === selectedDept.id)
+              if (updatedSelected) setSelectedDept(updatedSelected)
+              await refreshSelectedDeptMembers(selectedDept.id)
+              setModalFeedback({ type: 'success', text: message })
+            }
+            setPageFeedback({ type: 'success', text: message })
+          }}
+        />
       )}
     </div>
   )

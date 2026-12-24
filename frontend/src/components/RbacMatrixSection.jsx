@@ -1,14 +1,11 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
 import {
   AlertCircle,
   Check,
   CheckCircle2,
-  ExternalLink,
   KeyRound,
   Lock,
   Save,
-  Shield,
   Users,
   X,
 } from 'lucide-react'
@@ -140,16 +137,6 @@ export default function RbacMatrixSection({ roles, setRoles, canManageUsers, loa
           <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-500 ring-1 ring-slate-200">
             <X className="h-3.5 w-3.5" /> Məhdud
           </span>
-          {canManageUsers && (
-            <Link
-              to="/admin"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-dgk-navy transition hover:bg-slate-50"
-            >
-              <Shield className="h-3.5 w-3.5" />
-              Tam Admin Paneli
-              <ExternalLink className="h-3 w-3" />
-            </Link>
-          )}
         </div>
       </div>
 

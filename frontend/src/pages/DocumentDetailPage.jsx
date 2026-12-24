@@ -10,6 +10,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Clock,
+  Download,
   Edit3,
   FileText,
   GitBranch,
@@ -24,7 +25,9 @@ import {
   User,
 } from 'lucide-react'
 import { archiveDocument, deleteDocument, restoreArchivedDocument } from '../api/admin'
-import { getDocumentById, updateDocumentStatus } from '../api/documents'
+import { getDocumentById, openDocumentQrPdf, updateDocumentStatus } from '../api/documents'
+import { getWorkflowSteps } from '../api/workflow'
+import AssigneeActionPanel from '../components/AssigneeActionPanel'
 import DocumentAttachmentsTab from '../components/DocumentAttachmentsTab'
 import DocumentQrBarcodeCard from '../components/DocumentQrBarcodeCard'
 import DocumentTasksTab from '../components/DocumentTasksTab'
@@ -50,6 +53,8 @@ export default function DocumentDetailPage() {
   const canDelete = hasPermission('Delete')
 
   const [doc, setDoc] = useState(null)
+  const [workflowSteps, setWorkflowSteps] = useState([])
+  const [workflowRefreshKey, setWorkflowRefreshKey] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [activeTab, setActiveTab] = useState('content')
@@ -60,6 +65,7 @@ export default function DocumentDetailPage() {
   const [updatingStatus, setUpdatingStatus] = useState(false)
   const [statusMessage, setStatusMessage] = useState('')
   const [securityToast, setSecurityToast] = useState('')
+  const [pdfBusy, setPdfBusy] = useState(false)
 
   // Archive modal form state
   const [showArchiveModal, setShowArchiveModal] = useState(false)
@@ -71,10 +77,11 @@ export default function DocumentDetailPage() {
   useEffect(() => {
     let active = true
 
-    getDocumentById(id, true)
-      .then((data) => {
+    Promise.all([getDocumentById(id, true), getWorkflowSteps(id).catch(() => [])])
+      .then(([data, stepsData]) => {
         if (!active) return
         setDoc(data)
+        setWorkflowSteps(stepsData || [])
         setNextStatus(data.status)
         setArchiveFolderCode(data.nomenclatureCode || '01-01')
         setSelectedVersion(null)
@@ -120,13 +127,20 @@ export default function DocumentDetailPage() {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isRestrictedMode])
 
-  const refreshDocumentSilently = useCallback(() => {
-    getDocumentById(id, false)
-      .then((data) => {
-        setDoc(data)
-        setNextStatus(data.status)
-      })
-      .catch(() => {})
+  const refreshDocumentSilently = useCallback(async () => {
+    try {
+      const [data, stepsData] = await Promise.all([
+        getDocumentById(id, false),
+        getWorkflowSteps(id).catch(() => []),
+      ])
+      setDoc(data)
+      setWorkflowSteps(stepsData || [])
+      setWorkflowRefreshKey((k) => k + 1)
+      setNextStatus(data.status)
+      return data
+    } catch {
+      return null
+    }
   }, [id])
 
   const handleStatusChange = async (e) => {
@@ -202,6 +216,20 @@ export default function DocumentDetailPage() {
     }
   }
 
+  const handleOpenPdf = async (download = false) => {
+    if (!doc) return
+    setPdfBusy(true)
+    setError('')
+    try {
+      await openDocumentQrPdf(doc.id, doc.registrationNumber, doc.currentVersion, { download })
+      await refreshDocumentSilently()
+    } catch (err) {
+      setError(err.response?.data?.message || 'PDF çıxarışı hazırlanarkən xəta baş verdi.')
+    } finally {
+      setPdfBusy(false)
+    }
+  }
+
   if (loading) {
     return (
       <div className="rounded-2xl border border-slate-200 bg-white p-12 text-center text-sm text-slate-500">
@@ -229,6 +257,16 @@ export default function DocumentDetailPage() {
   }
 
   if (!doc) return null
+
+  const isCreator = Boolean(user?.id && doc.createdByUserId === user.id)
+  const canEditDocument = isCreator && canEdit
+  const canArchiveDocument = isCreator && canArchive
+  const canDeleteDocument = isCreator && canDelete
+  const myActiveStep =
+    workflowSteps.find((s) => s.status === 'Aktiv' && s.approverUserId === user?.id) || null
+  const isDirectAssignee = Boolean(
+    !isCreator && user?.id && doc.assignedToUserId === user.id && doc.workflowStepCount === 0
+  )
 
   const tabs = [
     { id: 'content', label: 'Məzmun', icon: FileText },
@@ -316,9 +354,31 @@ export default function DocumentDetailPage() {
           </div>
         </div>
 
-        {/* Permission-gated action buttons */}
+        {/* Creator & permission-gated action buttons + PDF export */}
         <div className="flex flex-wrap items-center gap-2">
-          {canEdit && (
+          <button
+            type="button"
+            disabled={pdfBusy}
+            onClick={() => handleOpenPdf(false)}
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-semibold text-sky-900 transition hover:bg-sky-100 disabled:opacity-60"
+            title="Sənədi və əlavələrini PDF kimi aç"
+          >
+            <FileText className="h-3.5 w-3.5 text-sky-700" />
+            {pdfBusy ? 'PDF hazırlanır...' : 'PDF kimi bax'}
+          </button>
+          {!(isRestrictedMode && user?.role !== 'Admin') && (
+            <button
+              type="button"
+              disabled={pdfBusy}
+              onClick={() => handleOpenPdf(true)}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 disabled:opacity-60"
+              title="Sənədi PDF olaraq yüklə"
+            >
+              <Download className="h-3.5 w-3.5 text-dgk-navy" />
+              Yüklə
+            </button>
+          )}
+          {canEditDocument && (
             <Link
               to={`/documents/${doc.id}/edit`}
               className="inline-flex items-center gap-1.5 rounded-xl bg-dgk-navy px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition hover:bg-dgk-blue"
@@ -327,32 +387,32 @@ export default function DocumentDetailPage() {
               Redaktə et
             </Link>
           )}
-          {canArchive && !doc.isArchived && doc.status !== 'Arxiv' && (
+          {canArchiveDocument && !doc.isArchived && doc.status !== 'Arxiv' && (
             <button
               type="button"
               onClick={() => setShowArchiveModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-800 hover:bg-indigo-100"
             >
               <Archive className="h-3.5 w-3.5" />
               Arxivə köçür
             </button>
           )}
-          {canArchive && (doc.isArchived || doc.status === 'Arxiv') && (
+          {canArchiveDocument && (doc.isArchived || doc.status === 'Arxiv') && (
             <button
               type="button"
               disabled={archiving}
               onClick={handleRestore}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100"
             >
               <ArchiveRestore className="h-3.5 w-3.5" />
               Arxivdən bərpa et
             </button>
           )}
-          {canDelete && (
+          {canDeleteDocument && (
             <button
               type="button"
               onClick={handleDelete}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100"
               title="Sənədi sil"
             >
               <Trash2 className="h-3.5 w-3.5" />
@@ -470,8 +530,42 @@ export default function DocumentDetailPage() {
                     {doc.createdByUserName} ({doc.createdByUserRole})
                   </p>
                   <p className="mt-0.5 text-xs text-slate-500">
-                    İcraçı: {doc.assignedToUserName || 'Təyin edilməyib'}
+                    Yekun məsul şəxs:{' '}
+                    <strong className="text-slate-700">
+                      {doc.assignedToUserName || 'Təyin edilməyib'}
+                    </strong>
                   </p>
+                  {doc.workflowStepCount === 0 ? (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] text-amber-900">
+                      <span>
+                        {doc.assignedToUserName
+                          ? `Marşrut yaradılmayıb — Yekun məsul şəxs təyin edilib (${doc.assignedToUserName})`
+                          : 'Marşrut yaradılmayıb'}
+                      </span>
+                      {(isCreator || isDirectAssignee) && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('workflow')}
+                          className="cursor-pointer font-bold text-dgk-navy underline hover:text-dgk-accent"
+                        >
+                          Marşrut başlat →
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-2.5 py-1.5 text-[11px] text-sky-900">
+                      <span>
+                        Çoxmərhələli marşrut aktivdir (<strong>{doc.workflowStepCount}</strong> mərhələ)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setActiveTab('workflow')}
+                        className="cursor-pointer font-bold text-dgk-navy underline hover:text-dgk-accent"
+                      >
+                        Marşruta bax →
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="rounded-xl border border-slate-100 bg-slate-50/70 p-3.5">
@@ -522,7 +616,11 @@ export default function DocumentDetailPage() {
 
           {/* TAB 2: WORKFLOW */}
           {activeTab === 'workflow' && (
-            <DocumentWorkflowTab document={doc} onDocumentChanged={refreshDocumentSilently} />
+            <DocumentWorkflowTab
+              document={doc}
+              refreshKey={workflowRefreshKey}
+              onDocumentChanged={refreshDocumentSilently}
+            />
           )}
 
           {/* TAB 3: TASKS */}
@@ -667,7 +765,16 @@ export default function DocumentDetailPage() {
 
         {/* Right Sidebar */}
         <div className="space-y-5">
-          {canEdit && (
+          {(myActiveStep || isDirectAssignee) && (
+            <AssigneeActionPanel
+              document={doc}
+              activeStep={myActiveStep}
+              isDirectAssignee={isDirectAssignee}
+              onActionCompleted={refreshDocumentSilently}
+            />
+          )}
+
+          {canEditDocument && (
             <form
               noValidate
               onSubmit={handleStatusChange}
@@ -719,10 +826,17 @@ export default function DocumentDetailPage() {
           )}
 
           <DocumentQrBarcodeCard
+            documentId={doc.id}
             registrationNumber={doc.registrationNumber}
             barcodeValue={doc.barcodeValue}
             qrCodeValue={doc.qrCodeValue}
+            qrPdfToken={doc.qrPdfToken}
+            qrPdfBaseUrl={doc.qrPdfBaseUrl}
             currentVersion={doc.currentVersion}
+            onOpenPdf={() => handleOpenPdf(false)}
+            onDownloadPdf={() => handleOpenPdf(true)}
+            pdfBusy={pdfBusy}
+            exportRestricted={isRestrictedMode && user?.role !== 'Admin'}
           />
         </div>
       </div>

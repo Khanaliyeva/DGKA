@@ -85,6 +85,34 @@ public sealed class PermissionAuthorizationHandler : AuthorizationHandler<Permis
                 string.Equals(p, requirement.Permission, StringComparison.OrdinalIgnoreCase)))
         {
             context.Succeed(requirement);
+            return;
+        }
+
+        // 3. Document participant Read guarantee: Creator, AssignedToUserId, Workflow Approver, or Task Assignee
+        // always has full read access to the specific document they are involved in.
+        if (string.Equals(requirement.Permission, Permissions.Read, StringComparison.OrdinalIgnoreCase) &&
+            context.Resource is HttpContext httpContext)
+        {
+            var routeDocIdRaw =
+                httpContext.Request.RouteValues["documentId"]?.ToString() ??
+                httpContext.Request.RouteValues["id"]?.ToString();
+
+            if (int.TryParse(routeDocIdRaw, out var docId) && docId > 0)
+            {
+                var isParticipant = await _db.Documents
+                    .AsNoTracking()
+                    .AnyAsync(d =>
+                        d.Id == docId &&
+                        (d.CreatedByUserId == userId ||
+                         d.AssignedToUserId == userId ||
+                         d.ApprovalSteps.Any(s => s.ApproverUserId == userId) ||
+                         d.Tasks.Any(t => t.AssignedToUserId == userId || t.AssignedByUserId == userId)));
+
+                if (isParticipant)
+                {
+                    context.Succeed(requirement);
+                }
+            }
         }
     }
 

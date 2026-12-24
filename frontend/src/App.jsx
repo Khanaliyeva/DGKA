@@ -46,6 +46,7 @@ export default function App() {
                 element={<DocumentsListPage key="internal" lockedDirection="Daxili" />}
               />
               <Route path="/documents/new" element={<DocumentFormPage />} />
+              <Route path="/documents/create" element={<DocumentFormPage />} />
               <Route path="/documents/:id" element={<DocumentDetailPage />} />
               <Route path="/documents/:id/edit" element={<DocumentFormPage />} />
 
@@ -56,6 +57,7 @@ export default function App() {
 
               {/* Organization, Admin RBAC & Profile */}
               <Route path="/departments" element={<DepartmentsPage />} />
+              <Route path="/roles-permissions" element={<DepartmentsPage initialView="rbac" />} />
               <Route path="/admin" element={<AdminPage />} />
               <Route path="/profile" element={<ProfilePage />} />
             </Route>

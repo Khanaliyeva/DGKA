@@ -1,21 +1,60 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
-import { AlertCircle, ArrowDown, ArrowLeft, ArrowUp, GitBranch, Info, Plus, Save, Trash2 } from 'lucide-react'
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowLeft,
+  ArrowUp,
+  Check,
+  FileText,
+  GitBranch,
+  Info,
+  Lock,
+  Paperclip,
+  Pencil,
+  Plus,
+  Save,
+  Trash2,
+  UploadCloud,
+  X,
+} from 'lucide-react'
 import {
   createDocument,
   getDocumentById,
   getDocumentMetadata,
   updateDocument,
 } from '../api/documents'
+import { getWorkflowSteps, uploadDocumentAttachment } from '../api/workflow'
 import { useAuth } from '../context/useAuth'
 import {
   DOCUMENT_DIRECTIONS,
   DOCUMENT_PRIORITIES,
   DOCUMENT_STATUSES,
   DOCUMENT_TYPES,
+  WORKFLOW_ACTION_OPTIONS,
+  isCompletedWorkflowStatus,
 } from '../utils/documentBadges'
 
 const TODAY_ISO = new Date().toISOString().slice(0, 10)
+const MAX_FILE_BYTES = 20 * 1024 * 1024
+const ALLOWED_EXTENSIONS = [
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.xls',
+  '.xlsx',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.txt',
+]
+
+function formatFileSize(bytes) {
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
 
 export default function DocumentFormPage() {
   const { id } = useParams()
@@ -23,6 +62,7 @@ export default function DocumentFormPage() {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const { user } = useAuth()
+  const fileInputRef = useRef(null)
 
   const defaultDirection = DOCUMENT_DIRECTIONS.includes(searchParams.get('direction'))
     ? searchParams.get('direction')
@@ -54,6 +94,7 @@ export default function DocumentFormPage() {
     externalSender: '',
     externalReceiver: '',
     assignedToUserId: '',
+    assignedActionType: '',
     dueDate: '',
     securityRestricted: false,
     changeNote: '',
@@ -61,8 +102,32 @@ export default function DocumentFormPage() {
 
   const [existingRegNumber, setExistingRegNumber] = useState('')
   const [existingVersion, setExistingVersion] = useState(1)
-  const [initialWorkflowSteps, setInitialWorkflowSteps] = useState([])
+  const [finalStepStatus, setFinalStepStatus] = useState('')
+
+  // Confirmed multi-stage workflow steps + new-step entry bar + inline edit state
+  const [workflowSteps, setWorkflowSteps] = useState([])
+  const [workflowDirty, setWorkflowDirty] = useState(false)
+  const [newStep, setNewStep] = useState({
+    stepTitle: '',
+    actionType: 'Razılıq',
+    approverUserId: '',
+  })
+  const [editingStepIdx, setEditingStepIdx] = useState(null)
+  const [editingStepDraft, setEditingStepDraft] = useState({
+    stepTitle: '',
+    actionType: 'Razılıq',
+    approverUserId: '',
+  })
+  const [stepEntryError, setStepEntryError] = useState('')
+
+  // File attachments queued for upload on create/edit
+  const [queuedFiles, setQueuedFiles] = useState([])
+  const [dragActive, setDragActive] = useState(false)
+  const [fileError, setFileError] = useState('')
+  const [uploadStatus, setUploadStatus] = useState('')
+
   const [loading, setLoading] = useState(true)
+  const [accessDenied, setAccessDenied] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
 
@@ -70,16 +135,48 @@ export default function DocumentFormPage() {
     let active = true
 
     async function init() {
+      setQueuedFiles([])
+      setFileError('')
+      setUploadStatus('')
       try {
         const meta = await getDocumentMetadata()
         if (!active) return
         setMetadata(meta)
 
         if (isEdit) {
-          const doc = await getDocumentById(id, false)
+          const [doc, existingSteps] = await Promise.all([
+            getDocumentById(id, false),
+            getWorkflowSteps(id).catch(() => []),
+          ])
           if (!active) return
+          if (user?.id && doc.createdByUserId !== user.id) {
+            setAccessDenied(true)
+            return
+          }
+          setAccessDenied(false)
           setExistingRegNumber(doc.registrationNumber)
           setExistingVersion(doc.currentVersion)
+
+          const orderedSteps = existingSteps || []
+          const lastStep = orderedSteps.length > 0 ? orderedSteps[orderedSteps.length - 1] : null
+          const lastIsFinalAssignee = Boolean(
+            lastStep &&
+              ((doc.assignedToUserId && lastStep.approverUserId === doc.assignedToUserId) ||
+                lastStep.stepTitle === 'Yekun məsul şəxs')
+          )
+          const intermediateSteps = lastIsFinalAssignee ? orderedSteps.slice(0, -1) : orderedSteps
+          const resolvedFinalUserId = lastIsFinalAssignee
+            ? String(lastStep.approverUserId)
+            : doc.assignedToUserId
+              ? String(doc.assignedToUserId)
+              : ''
+          const resolvedFinalAction = lastIsFinalAssignee
+            ? lastStep.actionType || 'Razılıq'
+            : resolvedFinalUserId
+              ? 'Razılıq'
+              : ''
+
+          setFinalStepStatus(lastIsFinalAssignee ? lastStep.status || '' : '')
           setForm({
             title: doc.title || '',
             description: doc.description || '',
@@ -97,11 +194,21 @@ export default function DocumentFormPage() {
             receiverDepartmentId: String(doc.receiverDepartmentId || ''),
             externalSender: doc.externalSender || '',
             externalReceiver: doc.externalReceiver || '',
-            assignedToUserId: doc.assignedToUserId ? String(doc.assignedToUserId) : '',
+            assignedToUserId: resolvedFinalUserId,
+            assignedActionType: resolvedFinalAction,
             dueDate: doc.dueDate ? doc.dueDate.slice(0, 10) : '',
             securityRestricted: Boolean(doc.securityRestricted),
             changeNote: '',
           })
+          setWorkflowSteps(
+            intermediateSteps.map((s) => ({
+              stepTitle: s.stepTitle || '',
+              actionType: s.actionType || 'Razılıq',
+              approverUserId: s.approverUserId ? String(s.approverUserId) : '',
+              status: s.status || '',
+            }))
+          )
+          setWorkflowDirty(false)
         } else if (meta.departments?.length > 0) {
           setForm((prev) => ({
             ...prev,
@@ -124,7 +231,7 @@ export default function DocumentFormPage() {
     return () => {
       active = false
     }
-  }, [id, isEdit, user?.departmentId])
+  }, [id, isEdit, user?.departmentId, user?.id])
 
   const handleChange = (field) => (e) => {
     setForm((prev) => ({ ...prev, [field]: e.target.value }))
@@ -140,9 +247,155 @@ export default function DocumentFormPage() {
     }))
   }
 
+  // ==================== WORKFLOW BUILDER HANDLERS ====================
+
+  const handleConfirmAddStep = () => {
+    setStepEntryError('')
+    if (!newStep.stepTitle.trim()) {
+      setStepEntryError('Vəzifə daxil edilməlidir (məs: Şöbə müdiri).')
+      return
+    }
+    if (!newStep.approverUserId) {
+      setStepEntryError('Məsul əməkdaş seçilməlidir.')
+      return
+    }
+    if (form.assignedToUserId && String(newStep.approverUserId) === String(form.assignedToUserId)) {
+      setStepEntryError(
+        'Yekun məsul şəxs artıq marşrutun sonuncu mərhələsindədir; ara mərhələ kimi təkrar seçilə bilməz.'
+      )
+      return
+    }
+
+    setWorkflowSteps((prev) => [
+      ...prev,
+      {
+        stepTitle: newStep.stepTitle.trim(),
+        actionType: newStep.actionType,
+        approverUserId: newStep.approverUserId,
+        status: '',
+      },
+    ])
+    setWorkflowDirty(true)
+    setNewStep({
+      stepTitle: '',
+      actionType: 'Razılıq',
+      approverUserId: '',
+    })
+  }
+
+  const handleMoveWorkflowStep = (idx, direction) => {
+    const target = idx + direction
+    if (target < 0 || target >= workflowSteps.length) return
+    setEditingStepIdx(null)
+    setWorkflowSteps((prev) => {
+      const next = [...prev]
+      ;[next[idx], next[target]] = [next[target], next[idx]]
+      return next
+    })
+    setWorkflowDirty(true)
+  }
+
+  const handleRemoveWorkflowStep = (idx) => {
+    setEditingStepIdx(null)
+    setWorkflowSteps((prev) => prev.filter((_, i) => i !== idx))
+    setWorkflowDirty(true)
+  }
+
+  const handleStartEditStep = (idx) => {
+    const target = workflowSteps[idx]
+    if (!target || isCompletedWorkflowStatus(target.status)) return
+    setStepEntryError('')
+    setEditingStepIdx(idx)
+    setEditingStepDraft({
+      stepTitle: target.stepTitle || '',
+      actionType: target.actionType || 'Razılıq',
+      approverUserId: target.approverUserId ? String(target.approverUserId) : '',
+    })
+  }
+
+  const handleSaveEditStep = () => {
+    setStepEntryError('')
+    if (!editingStepDraft.stepTitle.trim()) {
+      setStepEntryError('Redaktə edilən mərhələ üçün vəzifə daxil edilməlidir.')
+      return
+    }
+    if (!editingStepDraft.approverUserId) {
+      setStepEntryError('Redaktə edilən mərhələ üçün məsul əməkdaş seçilməlidir.')
+      return
+    }
+    if (
+      form.assignedToUserId &&
+      String(editingStepDraft.approverUserId) === String(form.assignedToUserId)
+    ) {
+      setStepEntryError(
+        'Yekun məsul şəxs artıq marşrutun sonuncu mərhələsindədir; ara mərhələ kimi təkrar seçilə bilməz.'
+      )
+      return
+    }
+    setWorkflowSteps((prev) =>
+      prev.map((step, i) =>
+        i === editingStepIdx
+          ? {
+              ...step,
+              stepTitle: editingStepDraft.stepTitle.trim(),
+              actionType: editingStepDraft.actionType,
+              approverUserId: editingStepDraft.approverUserId,
+            }
+          : step
+      )
+    )
+    setWorkflowDirty(true)
+    setEditingStepIdx(null)
+  }
+
+  // ==================== FILE ATTACHMENT HANDLERS ====================
+
+  const addFilesToQueue = (fileList) => {
+    setFileError('')
+    const incoming = Array.from(fileList || [])
+    if (incoming.length === 0) return
+
+    const rejected = []
+    const accepted = []
+
+    for (const file of incoming) {
+      const ext = file.name.includes('.') ? `.${file.name.split('.').pop().toLowerCase()}` : ''
+      if (!ALLOWED_EXTENSIONS.includes(ext)) {
+        rejected.push(`"${file.name}" — icazə verilməyən fayl formatı`)
+        continue
+      }
+      if (file.size > MAX_FILE_BYTES) {
+        rejected.push(`"${file.name}" — 20 MB limitini aşır`)
+        continue
+      }
+      accepted.push(file)
+    }
+
+    if (rejected.length > 0) {
+      setFileError(`Bəzi fayllar əlavə edilmədi: ${rejected.join('; ')}.`)
+    }
+
+    if (accepted.length > 0) {
+      setQueuedFiles((prev) => {
+        const existingKeys = new Set(prev.map((f) => `${f.name}-${f.size}-${f.lastModified}`))
+        const fresh = accepted.filter(
+          (f) => !existingKeys.has(`${f.name}-${f.size}-${f.lastModified}`)
+        )
+        return [...prev, ...fresh]
+      })
+    }
+  }
+
+  const handleRemoveQueuedFile = (idx) => {
+    setQueuedFiles((prev) => prev.filter((_, i) => i !== idx))
+  }
+
+  // ==================== SUBMIT ====================
+
   const handleSubmit = async (e) => {
     e.preventDefault()
     setError('')
+    setStepEntryError('')
 
     if (!form.title.trim()) {
       setError('Sənədin başlığı daxil edilməlidir.')
@@ -156,15 +409,41 @@ export default function DocumentFormPage() {
       setError('Göndərən və alan struktur bölmələri seçilməlidir.')
       return
     }
+    if (editingStepIdx !== null) {
+      setStepEntryError('Redaktə etdiyiniz mərhələni yadda saxlayın və ya ləğv edin.')
+      setError('Marşrut bölməsində tamamlanmamış mərhələ redaktəsi qalıb.')
+      return
+    }
+    if (newStep.stepTitle.trim() || newStep.approverUserId) {
+      setStepEntryError(
+        'Əlavə etmək istədiyiniz mərhələ hələ təsdiqlənməyib. Zəhmət olmasa "Təsdiq et / Əlavə et" düyməsinə basın və ya sahələri təmizləyin.'
+      )
+      setError('Marşrut bölməsində təsdiqlənməmiş mərhələ qalıb.')
+      return
+    }
+    if (workflowSteps.some((s) => !s.stepTitle.trim() || !s.approverUserId)) {
+      setError('Bütün razılıq/imza mərhələləri üçün vəzifə və əməkdaş seçilməlidir.')
+      return
+    }
     if (
-      !isEdit &&
-      initialWorkflowSteps.some((s) => !s.stepTitle.trim() || !s.approverUserId)
+      form.assignedToUserId &&
+      workflowSteps.some((s) => String(s.approverUserId) === String(form.assignedToUserId))
     ) {
-      setError('Əlavə edilmiş bütün razılıq/imza mərhələləri üçün ad və əməkdaş seçilməlidir.')
+      setError(
+        'Yekun məsul şəxs ara mərhələlərdə təkrar seçilə bilməz. Zəhmət olmasa təkrarlanan mərhələni dəyişdirin.'
+      )
       return
     }
 
     setSubmitting(true)
+    setUploadStatus('')
+
+    const mappedWorkflowSteps = workflowSteps.map((s, idx) => ({
+      stepTitle: s.stepTitle.trim(),
+      actionType: s.actionType,
+      approverUserId: Number(s.approverUserId),
+      stageNumber: idx + 1,
+    }))
 
     const payload = {
       title: form.title.trim(),
@@ -182,23 +461,44 @@ export default function DocumentFormPage() {
       externalSender: form.externalSender.trim() || null,
       externalReceiver: form.externalReceiver.trim() || null,
       assignedToUserId: form.assignedToUserId ? Number(form.assignedToUserId) : null,
+      assignedActionType: form.assignedToUserId ? form.assignedActionType || 'Razılıq' : null,
       dueDate: form.dueDate ? new Date(form.dueDate).toISOString() : null,
       securityRestricted: Boolean(form.securityRestricted || form.priority === 'Məxfi'),
-      ...(!isEdit && initialWorkflowSteps.length > 0
+      ...(!isEdit && mappedWorkflowSteps.length > 0
         ? {
-            initialWorkflowSteps: initialWorkflowSteps.map((s, idx) => ({
-              stepTitle: s.stepTitle.trim(),
-              actionType: s.actionType,
-              approverUserId: Number(s.approverUserId),
-              stageNumber: idx + 1,
-            })),
+            workflowExecutionMode: 'Sequential',
+            initialWorkflowSteps: mappedWorkflowSteps,
           }
         : {}),
-      ...(isEdit ? { changeNote: form.changeNote.trim() || null } : {}),
+      ...(isEdit
+        ? {
+            changeNote: form.changeNote.trim() || null,
+            updateWorkflowSteps: workflowDirty,
+            ...(workflowDirty
+              ? {
+                  workflowExecutionMode: 'Sequential',
+                  workflowSteps: mappedWorkflowSteps,
+                }
+              : {}),
+          }
+        : {}),
     }
 
     try {
       const saved = isEdit ? await updateDocument(id, payload) : await createDocument(payload)
+
+      if (queuedFiles.length > 0) {
+        for (let i = 0; i < queuedFiles.length; i++) {
+          setUploadStatus(`Fayllar yüklənir (${i + 1}/${queuedFiles.length})...`)
+          await uploadDocumentAttachment(saved.id, queuedFiles[i])
+        }
+        setQueuedFiles([])
+        if (fileInputRef.current) {
+          fileInputRef.current.value = ''
+        }
+      }
+
+      window.dispatchEvent(new Event('dgk:notifications-updated'))
       navigate(`/documents/${saved.id}`, { replace: true })
     } catch (err) {
       setError(
@@ -207,6 +507,7 @@ export default function DocumentFormPage() {
       )
     } finally {
       setSubmitting(false)
+      setUploadStatus('')
     }
   }
 
@@ -217,6 +518,40 @@ export default function DocumentFormPage() {
       </div>
     )
   }
+
+  if (accessDenied) {
+    return (
+      <div className="mx-auto max-w-2xl space-y-4 rounded-2xl border border-rose-200 bg-white p-8 text-center shadow-xs">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-rose-50 text-rose-600">
+          <AlertCircle className="h-6 w-6" />
+        </div>
+        <h2 className="text-lg font-bold text-dgk-navy">Redaktə icazəsi yoxdur (403)</h2>
+        <p className="text-sm text-slate-600">
+          Yalnız sənədi yaradan müəllif bu sənədi redaktə edə bilər. Siz sənədin məzmununa baxa,
+          razılıq/imza qərarı verə, başqa əməkdaşa yönləndirə və ya marşruta yeni mərhələ əlavə edə
+          bilərsiniz.
+        </p>
+        <div className="pt-2">
+          <Link
+            to={`/documents/${id}`}
+            className="inline-flex items-center gap-2 rounded-xl bg-dgk-navy px-4 py-2 text-sm font-semibold text-white hover:bg-dgk-blue"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Sənəd kartına qayıt
+          </Link>
+        </div>
+      </div>
+    )
+  }
+
+  const usersById = new Map((metadata.users || []).map((u) => [String(u.id), u]))
+  const intermediateUserOptions = (metadata.users || []).filter(
+    (u) => !form.assignedToUserId || String(u.id) !== String(form.assignedToUserId)
+  )
+  const finalAssigneeUser = form.assignedToUserId
+    ? usersById.get(String(form.assignedToUserId))
+    : null
+  const totalRouteStepCount = workflowSteps.length + (form.assignedToUserId ? 1 : 0)
 
   return (
     <div className="mx-auto max-w-4xl space-y-5">
@@ -230,11 +565,13 @@ export default function DocumentFormPage() {
           </Link>
           <div>
             <h1 className="text-xl font-bold text-dgk-navy">
-              {isEdit ? `Sənədin redaktəsi (${existingRegNumber})` : 'Yeni sənədin yaradılması və qeydiyyatı'}
+              {isEdit
+                ? `Sənədin redaktəsi (${existingRegNumber})`
+                : 'Yeni sənədin yaradılması və qeydiyyatı'}
             </h1>
             <p className="text-sm text-slate-500">
               {isEdit
-                ? `Yadda saxladıqda yeni versiya (v${existingVersion + 1}) yaradılacaq və audit jurnalına yazılacaq.`
+                ? `Yadda saxladıqda yeni versiya (v${existingVersion + 1}) yaradılacaq. Marşruta toxunmasanız mövcud razılıq/imza mərhələləri qorunur.`
                 : 'Avtomatik unikal qeydiyyat nömrəsi (DGK-2026-XXXXX) və QR/barkod generasiya olunacaq.'}
             </p>
           </div>
@@ -273,7 +610,6 @@ export default function DocumentFormPage() {
               Sənəd növü <span className="text-rose-500">*</span>
             </label>
             <select
-              required
               value={form.documentType}
               onChange={handleChange('documentType')}
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
@@ -291,7 +627,6 @@ export default function DocumentFormPage() {
               İstiqamət <span className="text-rose-500">*</span>
             </label>
             <select
-              required
               value={form.direction}
               onChange={handleChange('direction')}
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
@@ -309,7 +644,6 @@ export default function DocumentFormPage() {
               Status <span className="text-rose-500">*</span>
             </label>
             <select
-              required
               value={form.status}
               onChange={handleChange('status')}
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
@@ -375,7 +709,7 @@ export default function DocumentFormPage() {
               onChange={handleNomenclatureSelect}
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
             >
-              <option value="">Seçin (ixtiyari)</option>
+              <option value="">— Seçin —</option>
               {(metadata.nomenclatureCodes || []).map((n) => (
                 <option key={n.code} value={n.code}>
                   {n.code} — {n.name}
@@ -393,7 +727,7 @@ export default function DocumentFormPage() {
               value={form.category}
               onChange={handleChange('category')}
               placeholder="Məs: Gömrük nəzarəti"
-              className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
+              className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
             />
           </div>
         </div>
@@ -405,7 +739,6 @@ export default function DocumentFormPage() {
               Göndərən struktur bölməsi <span className="text-rose-500">*</span>
             </label>
             <select
-              required
               value={form.senderDepartmentId}
               onChange={handleChange('senderDepartmentId')}
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
@@ -423,7 +756,6 @@ export default function DocumentFormPage() {
               Alan struktur bölməsi <span className="text-rose-500">*</span>
             </label>
             <select
-              required
               value={form.receiverDepartmentId}
               onChange={handleChange('receiverDepartmentId')}
               className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
@@ -471,167 +803,419 @@ export default function DocumentFormPage() {
           </div>
         )}
 
-        {/* Assignee + Optional Multi-Stage Workflow Builder on Create */}
+        {/* Final Responsible Person + Action Type + Multi-Stage Workflow Builder (Create & Edit) */}
         <div className="space-y-4">
-          <div>
-            <label className="mb-1.5 block text-xs font-semibold text-slate-700">
-              İlkin məsul icraçı (ixtiyari — çoxmərhələli marşrut üçün aşağıdan iştirakçılar əlavə edin)
-            </label>
-            <select
-              value={form.assignedToUserId}
-              onChange={handleChange('assignedToUserId')}
-              className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
-            >
-              <option value="">Təyin edilməyib</option>
-              {(metadata.users || []).map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.fullName} — {u.role} ({u.departmentCode})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {!isEdit && (
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/80 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <p className="flex items-center gap-1.5 text-xs font-bold text-dgk-navy">
-                    <GitBranch className="h-3.5 w-3.5 text-dgk-gold" />
-                    Razılıq Ardıcıllığı və İmza Marşrutu (Çoxmərhələli — ixtiyari)
-                  </p>
-                  <p className="text-[11px] text-slate-500">
-                    Sənədi 1 nəfərlə məhdudlaşdırmadan bir neçə mərhələli razılıq, rəy və imza
-                    ardıcıllığı əlavə edə bilərsiniz.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setInitialWorkflowSteps((prev) => [
+          <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+            <div className="grid grid-cols-1 items-end gap-4 sm:grid-cols-12">
+              <div className={form.assignedToUserId ? 'sm:col-span-5' : 'sm:col-span-12'}>
+                <label className="mb-1.5 block truncate text-xs font-semibold text-slate-700">
+                  Yekun məsul şəxs
+                </label>
+                <select
+                  aria-label="Yekun məsul şəxs"
+                  value={form.assignedToUserId}
+                  onChange={(e) => {
+                    const nextUserId = e.target.value
+                    setStepEntryError('')
+                    if (
+                      nextUserId &&
+                      workflowSteps.some((s) => String(s.approverUserId) === String(nextUserId))
+                    ) {
+                      setStepEntryError(
+                        'Seçdiyiniz əməkdaş artıq ara mərhələdə mövcuddur. Yekun məsul şəxs seçmək üçün əvvəlcə onu ara mərhələdən çıxarın.'
+                      )
+                      return
+                    }
+                    if (
+                      nextUserId &&
+                      String(newStep.approverUserId) === String(nextUserId)
+                    ) {
+                      setNewStep((p) => ({ ...p, approverUserId: '' }))
+                    }
+                    setForm((prev) => ({
                       ...prev,
-                      {
-                        stepTitle: '',
-                        actionType: prev.length === 0 ? 'Razılıq' : 'İmza',
-                        approverUserId: metadata.users?.[0]?.id ? String(metadata.users[0].id) : '',
-                      },
-                    ])
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg border border-dgk-navy/20 bg-white px-3 py-1.5 text-xs font-semibold text-dgk-navy hover:bg-dgk-navy hover:text-white"
+                      assignedToUserId: nextUserId,
+                      assignedActionType: nextUserId ? prev.assignedActionType || 'Razılıq' : '',
+                    }))
+                  }}
+                  className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  Mərhələ əlavə et
-                </button>
+                  <option value="">— Seçin —</option>
+                  {(metadata.users || []).map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.fullName} — {u.role} ({u.departmentCode})
+                    </option>
+                  ))}
+                </select>
               </div>
 
-              {initialWorkflowSteps.length > 0 && (
-                <div className="space-y-2">
-                  {initialWorkflowSteps.map((step, idx) => (
+              {form.assignedToUserId && (
+                <>
+                  <div className="sm:col-span-3">
+                    <label className="mb-1.5 block truncate text-xs font-semibold text-slate-700">
+                      Vəzifə
+                    </label>
                     <div
-                      key={idx}
-                      className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-white p-2.5 sm:grid-cols-12"
+                      aria-label="Yekun məsul şəxsin vəzifəsi"
+                      className="flex h-11 w-full items-center truncate rounded-xl border border-slate-200 bg-white/80 px-3 text-xs font-semibold text-slate-700"
+                      title={
+                        finalAssigneeUser
+                          ? `${finalAssigneeUser.role} • ${finalAssigneeUser.departmentCode}`
+                          : ''
+                      }
                     >
-                      <div className="flex items-center gap-2 sm:col-span-4">
+                      <span className="truncate">
+                        {finalAssigneeUser
+                          ? `${finalAssigneeUser.role} • ${finalAssigneeUser.departmentCode}`
+                          : '—'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="sm:col-span-4">
+                    <label className="mb-1.5 block truncate text-xs font-semibold text-slate-700">
+                      Yekun əməliyyat növü
+                    </label>
+                    <select
+                      aria-label="Yekun əməliyyat növü"
+                      value={form.assignedActionType || 'Razılıq'}
+                      onChange={handleChange('assignedActionType')}
+                      className="h-11 w-full rounded-xl border border-slate-300 bg-white px-3 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
+                    >
+                      {WORKFLOW_ACTION_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              )}
+            </div>
+            <p className="mt-2 text-[11px] text-slate-500">
+              Marşrutun sonuncu yekun mərhələsi kimi əlavə olunur (ixtiyari).
+            </p>
+          </div>
+
+          <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/80 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="flex items-center gap-1.5 text-xs font-bold text-dgk-navy">
+                  <GitBranch className="h-3.5 w-3.5 text-dgk-gold" />
+                  Razılıq Ardıcıllığı və İmza Marşrutu (Çoxmərhələli)
+                  {totalRouteStepCount > 0 && (
+                    <span className="rounded-full bg-dgk-navy/10 px-2 py-0.5 text-[10px] font-bold text-dgk-navy">
+                      {totalRouteStepCount} mərhələ
+                    </span>
+                  )}
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  {isEdit
+                    ? workflowDirty
+                      ? 'Marşrut dəyişdirildi — sənəd yadda saxlandıqda ara mərhələlər və yekun mərhələ birlikdə tətbiq ediləcək.'
+                      : 'Əlavə edilən ara mərhələlər avtomatik Yekun məsul şəxsdən əvvəl yerləşdirilir.'
+                    : 'Aşağıdan əlavə etdiyiniz ara mərhələlər avtomatik Yekun məsul şəxsdən əvvəl icra olunur.'}
+                </p>
+              </div>
+            </div>
+
+            {/* Step Entry Bar with explicit Confirm / Add button */}
+            <div className="grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-white p-3 sm:grid-cols-12">
+              <div className="sm:col-span-4">
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  Vəzifə
+                </label>
+                <input
+                  type="text"
+                  aria-label="Vəzifə"
+                  value={newStep.stepTitle}
+                  onChange={(e) => {
+                    setStepEntryError('')
+                    setNewStep((p) => ({ ...p, stepTitle: e.target.value }))
+                  }}
+                  placeholder="Məs: Şöbə müdiri"
+                  className="w-full rounded-lg border border-slate-300 px-2.5 py-2 text-xs focus:border-dgk-accent focus:outline-none"
+                />
+              </div>
+
+              <div className="sm:col-span-3">
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  Əməliyyat növü
+                </label>
+                <select
+                  aria-label="Əməliyyat növü"
+                  value={newStep.actionType}
+                  onChange={(e) => setNewStep((p) => ({ ...p, actionType: e.target.value }))}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-dgk-accent focus:outline-none"
+                >
+                  {WORKFLOW_ACTION_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="sm:col-span-3">
+                <label className="mb-1 block text-[11px] font-semibold text-slate-600">
+                  Məsul əməkdaş
+                </label>
+                <select
+                  aria-label="Məsul əməkdaş"
+                  value={newStep.approverUserId}
+                  onChange={(e) => {
+                    setStepEntryError('')
+                    setNewStep((p) => ({ ...p, approverUserId: e.target.value }))
+                  }}
+                  className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs focus:border-dgk-accent focus:outline-none"
+                >
+                  <option value="">— Seçin —</option>
+                  {intermediateUserOptions.map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.fullName} ({u.role})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="flex items-end sm:col-span-2">
+                <button
+                  type="button"
+                  onClick={handleConfirmAddStep}
+                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-700"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  Təsdiq et / Əlavə et
+                </button>
+              </div>
+            </div>
+
+            {stepEntryError && (
+              <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                <span>{stepEntryError}</span>
+              </div>
+            )}
+
+            {/* Confirmed Intermediate Steps + Locked Final Responsible Person */}
+            {totalRouteStepCount > 0 && (
+              <div className="space-y-2">
+                {workflowSteps.map((step, idx) => {
+                  const chosenUser = usersById.get(String(step.approverUserId))
+                  const stepCompleted = isCompletedWorkflowStatus(step.status)
+                  const isEditingThis = editingStepIdx === idx
+
+                  if (isEditingThis) {
+                    return (
+                      <div
+                        key={`edit-${idx}`}
+                        className="space-y-2.5 rounded-xl border border-indigo-300 bg-indigo-50/40 p-3"
+                      >
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
+                          <div className="sm:col-span-4">
+                            <input
+                              type="text"
+                              aria-label="Vəzifə"
+                              value={editingStepDraft.stepTitle}
+                              onChange={(e) => {
+                                setStepEntryError('')
+                                setEditingStepDraft((p) => ({ ...p, stepTitle: e.target.value }))
+                              }}
+                              placeholder="Məs: Şöbə müdiri"
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
+                            />
+                          </div>
+                          <div className="sm:col-span-3">
+                            <select
+                              value={editingStepDraft.actionType}
+                              onChange={(e) =>
+                                setEditingStepDraft((p) => ({ ...p, actionType: e.target.value }))
+                              }
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
+                            >
+                              {WORKFLOW_ACTION_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="sm:col-span-5">
+                            <select
+                              value={editingStepDraft.approverUserId}
+                              onChange={(e) => {
+                                setStepEntryError('')
+                                setEditingStepDraft((p) => ({
+                                  ...p,
+                                  approverUserId: e.target.value,
+                                }))
+                              }}
+                              className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
+                            >
+                              <option value="">— Seçin —</option>
+                              {intermediateUserOptions.map((u) => (
+                                <option key={u.id} value={u.id}>
+                                  {u.fullName} ({u.role})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                        <div className="flex items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setEditingStepIdx(null)}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-50"
+                          >
+                            <X className="h-3.5 w-3.5" />
+                            Ləğv et
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSaveEditStep}
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-lg bg-dgk-navy px-2.5 py-1 text-xs font-semibold text-white hover:bg-dgk-blue"
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                            Yadda saxla
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  }
+
+                  return (
+                    <div
+                      key={`${step.approverUserId}-${idx}`}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200/80 bg-white px-3 py-2.5"
+                    >
+                      <div className="flex flex-wrap items-center gap-2.5">
                         <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-dgk-navy text-[11px] font-bold text-white">
                           {idx + 1}
                         </span>
-                        <input
-                          type="text"
-                          value={step.stepTitle}
-                          onChange={(e) =>
-                            setInitialWorkflowSteps((prev) =>
-                              prev.map((s, i) => (i === idx ? { ...s, stepTitle: e.target.value } : s))
-                            )
-                          }
-                          placeholder="Məs: Şöbə müdiri"
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
-                        />
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-bold text-dgk-navy">
+                              {step.stepTitle}
+                            </span>
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700">
+                              {step.actionType}
+                            </span>
+                            {step.status && !workflowDirty && (
+                              <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 ring-1 ring-sky-200">
+                                {step.status}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[11px] text-slate-500">
+                            Məsul əməkdaş:{' '}
+                            <strong className="text-slate-700">
+                              {chosenUser
+                                ? `${chosenUser.fullName} (${chosenUser.role} • ${chosenUser.departmentCode})`
+                                : `İstifadəçi #${step.approverUserId}`}
+                            </strong>
+                          </p>
+                        </div>
                       </div>
 
-                      <div className="sm:col-span-3">
-                        <select
-                          value={step.actionType}
-                          onChange={(e) =>
-                            setInitialWorkflowSteps((prev) =>
-                              prev.map((s, i) => (i === idx ? { ...s, actionType: e.target.value } : s))
-                            )
-                          }
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
-                        >
-                          <option value="Razılıq">Razılıq (Approve)</option>
-                          <option value="Rəy">Rəy / Məlumat (Review)</option>
-                          <option value="İmza">İmza (Sign)</option>
-                        </select>
-                      </div>
-
-                      <div className="sm:col-span-3">
-                        <select
-                          value={step.approverUserId}
-                          onChange={(e) =>
-                            setInitialWorkflowSteps((prev) =>
-                              prev.map((s, i) =>
-                                i === idx ? { ...s, approverUserId: e.target.value } : s
-                              )
-                            )
-                          }
-                          className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs focus:border-dgk-accent focus:outline-none"
-                        >
-                          <option value="">Əməkdaş seçin...</option>
-                          {(metadata.users || []).map((u) => (
-                            <option key={u.id} value={u.id}>
-                              {u.fullName} ({u.role})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div className="flex items-center justify-end gap-1 sm:col-span-2">
+                      <div className="flex items-center gap-1">
+                        {!stepCompleted && (
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditStep(idx)}
+                            className="cursor-pointer rounded-lg border border-indigo-200 p-1 text-indigo-600 hover:bg-indigo-50"
+                            title="Mərhələni redaktə et"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
-                          disabled={idx === 0}
-                          onClick={() =>
-                            setInitialWorkflowSteps((prev) => {
-                              const next = [...prev]
-                              ;[next[idx - 1], next[idx]] = [next[idx], next[idx - 1]]
-                              return next
-                            })
-                          }
-                          className="rounded-lg border border-slate-200 p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
-                          title="Yuxarı"
+                          disabled={idx === 0 || stepCompleted}
+                          onClick={() => handleMoveWorkflowStep(idx, -1)}
+                          className="cursor-pointer rounded-lg border border-slate-200 p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                          title="Yuxarı qaldır"
                         >
                           <ArrowUp className="h-3.5 w-3.5" />
                         </button>
                         <button
                           type="button"
-                          disabled={idx === initialWorkflowSteps.length - 1}
-                          onClick={() =>
-                            setInitialWorkflowSteps((prev) => {
-                              const next = [...prev]
-                              ;[next[idx + 1], next[idx]] = [next[idx], next[idx + 1]]
-                              return next
-                            })
-                          }
-                          className="rounded-lg border border-slate-200 p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
-                          title="Aşağı"
+                          disabled={idx === workflowSteps.length - 1 || stepCompleted}
+                          onClick={() => handleMoveWorkflowStep(idx, 1)}
+                          className="cursor-pointer rounded-lg border border-slate-200 p-1 text-slate-500 hover:bg-slate-100 disabled:opacity-30"
+                          title="Aşağı endir"
                         >
                           <ArrowDown className="h-3.5 w-3.5" />
                         </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setInitialWorkflowSteps((prev) => prev.filter((_, i) => i !== idx))
-                          }
-                          className="rounded-lg border border-rose-200 p-1 text-rose-500 hover:bg-rose-50"
-                          title="Sil"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {!stepCompleted && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveWorkflowStep(idx)}
+                            className="cursor-pointer rounded-lg border border-rose-200 p-1 text-rose-500 hover:bg-rose-50"
+                            title="Mərhələni sil"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
+                  )
+                })}
+
+                {/* Locked Final Responsible Person Row (always placed at the very end) */}
+                {form.assignedToUserId && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-300 bg-amber-50/60 px-3 py-2.5">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-amber-600 text-[11px] font-bold text-white">
+                        {workflowSteps.length + 1}
+                      </span>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-bold text-dgk-navy">Yekun məsul şəxs</span>
+                          <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 ring-1 ring-slate-200">
+                            {form.assignedActionType || 'Razılıq'}
+                          </span>
+                          <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-900">
+                            <Lock className="h-2.5 w-2.5" />
+                            Yekun mərhələ
+                          </span>
+                          {finalStepStatus && !workflowDirty && (
+                            <span className="rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 ring-1 ring-sky-200">
+                              {finalStepStatus}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-600">
+                          Məsul əməkdaş:{' '}
+                          <strong className="text-slate-800">
+                            {finalAssigneeUser
+                              ? finalAssigneeUser.fullName
+                              : `İstifadəçi #${form.assignedToUserId}`}
+                          </strong>
+                          {finalAssigneeUser && (
+                            <>
+                              {' • '}Vəzifə:{' '}
+                              <strong className="text-slate-800">
+                                {finalAssigneeUser.role} • {finalAssigneeUser.departmentCode}
+                              </strong>
+                            </>
+                          )}
+                        </p>
+                        <p className="text-[10px] text-amber-900/80">
+                          {workflowSteps.length > 0
+                            ? 'Bütün ara mərhələlər tamamlandıqdan sonra avtomatik bu şəxsə ötürülür.'
+                            : 'Əlavə ara mərhələ yoxdursa, marşrut birbaşa bu yekun mərhələdən ibarət olacaq.'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <span className="rounded-lg bg-white/80 px-2 py-1 text-[10px] font-semibold text-amber-900 ring-1 ring-amber-200">
+                      Yuxarıdakı sahədən idarə olunur
+                    </span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         {/* Title */}
@@ -641,7 +1225,6 @@ export default function DocumentFormPage() {
           </label>
           <input
             type="text"
-            required
             maxLength={300}
             value={form.title}
             onChange={handleChange('title')}
@@ -671,13 +1254,116 @@ export default function DocumentFormPage() {
             Sənədin məzmunu / tam mətni <span className="text-rose-500">*</span>
           </label>
           <textarea
-            required
             rows={8}
             value={form.content}
             onChange={handleChange('content')}
             placeholder="Sənədin rəsmi mətnini bura daxil edin..."
             className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm leading-relaxed focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
           />
+        </div>
+
+        {/* File Attachments Upload (Drag & Drop / File Picker) */}
+        <div className="space-y-3 rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <p className="flex items-center gap-1.5 text-xs font-bold text-dgk-navy">
+                <Paperclip className="h-3.5 w-3.5 text-dgk-gold" />
+                Fayl əlavələri (ixtiyari)
+              </p>
+              <p className="text-[11px] text-slate-500">
+                PDF, DOC/DOCX, XLS/XLSX, PNG/JPG/WEBP və TXT faylları (maks. 20 MB). Sənəd yadda
+                saxlandıqda avtomatik yüklənəcək.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-dgk-navy/20 bg-white px-3 py-1.5 text-xs font-semibold text-dgk-navy hover:bg-dgk-navy hover:text-white"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Fayl seç
+            </button>
+          </div>
+
+          <div
+            onDragOver={(e) => {
+              e.preventDefault()
+              setDragActive(true)
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault()
+              setDragActive(false)
+              addFilesToQueue(e.dataTransfer.files)
+            }}
+            onClick={() => fileInputRef.current?.click()}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault()
+                fileInputRef.current?.click()
+              }
+            }}
+            className={`flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-6 text-center transition ${
+              dragActive
+                ? 'border-dgk-accent bg-sky-50'
+                : 'border-slate-300 bg-white hover:border-dgk-accent/60 hover:bg-slate-50/60'
+            }`}
+          >
+            <UploadCloud className="h-7 w-7 text-dgk-navy/60" />
+            <p className="mt-2 text-xs font-semibold text-slate-700">
+              Faylları buraya sürükləyib buraxın və ya seçmək üçün klikləyin
+            </p>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              Bir neçə fayl eyni anda əlavə edilə bilər
+            </p>
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              accept={ALLOWED_EXTENSIONS.join(',')}
+              onChange={(e) => {
+                addFilesToQueue(e.target.files)
+                e.target.value = ''
+              }}
+              className="hidden"
+            />
+          </div>
+
+          {fileError && (
+            <div className="flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{fileError}</span>
+            </div>
+          )}
+
+          {queuedFiles.length > 0 && (
+            <ul className="space-y-1.5">
+              {queuedFiles.map((file, idx) => (
+                <li
+                  key={`${file.name}-${file.size}-${idx}`}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs"
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <FileText className="h-4 w-4 shrink-0 text-dgk-accent" />
+                    <span className="truncate font-semibold text-slate-800">{file.name}</span>
+                    <span className="shrink-0 font-mono text-[11px] text-slate-400">
+                      {formatFileSize(file.size)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveQueuedFile(idx)}
+                    className="cursor-pointer rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                    title="Siyahıdan sil"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
 
         {/* Security restriction toggle */}
@@ -728,11 +1414,11 @@ export default function DocumentFormPage() {
           <button
             type="submit"
             disabled={submitting}
-            className="inline-flex items-center gap-2 rounded-xl bg-dgk-navy px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-dgk-blue disabled:opacity-60"
+            className="inline-flex cursor-pointer items-center gap-2 rounded-xl bg-dgk-navy px-5 py-2.5 text-sm font-semibold text-white shadow-xs transition hover:bg-dgk-blue disabled:opacity-60"
           >
             <Save className="h-4 w-4 text-dgk-gold" />
             {submitting
-              ? 'Yadda saxlanılır...'
+              ? uploadStatus || 'Yadda saxlanılır...'
               : isEdit
                 ? `Dəyişiklikləri yadda saxla (v${existingVersion + 1})`
                 : 'Qeydiyyata al və yadda saxla'}

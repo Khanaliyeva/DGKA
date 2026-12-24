@@ -277,6 +277,8 @@ public class AdminController : ControllerBase
         [FromBody] UpdateAdminUserRequest request,
         CancellationToken cancellationToken)
     {
+        const string requiredEmailDomain = "@customs.gov.az";
+
         var user = await _db.Users.FirstOrDefaultAsync(u => u.Id == id, cancellationToken);
         if (user is null)
         {
@@ -284,14 +286,16 @@ public class AdminController : ControllerBase
         }
 
         var targetRole = await _db.Roles.FirstOrDefaultAsync(r => r.Id == request.RoleId, cancellationToken);
-        var deptExists = await _db.Departments.AnyAsync(d => d.Id == request.DepartmentId, cancellationToken);
-        if (targetRole is null || !deptExists)
+        var targetDept = await _db.Departments.FirstOrDefaultAsync(d => d.Id == request.DepartmentId, cancellationToken);
+        if (targetRole is null || targetDept is null)
         {
             return BadRequest(new ApiErrorResponse { StatusCode = 400, Message = "Seçilmiş rol və ya struktur bölməsi mövcud deyil." });
         }
 
+        var isPrimaryAdmin = string.Equals(user.Email, "admin@customs.gov.az", StringComparison.OrdinalIgnoreCase);
+
         // Protect primary system admin account from accidental role downgrade or deactivation
-        if (string.Equals(user.Email, "admin@customs.gov.az", StringComparison.OrdinalIgnoreCase))
+        if (isPrimaryAdmin)
         {
             if (!string.Equals(targetRole.Name, "Admin", StringComparison.OrdinalIgnoreCase))
             {
@@ -312,13 +316,156 @@ public class AdminController : ControllerBase
             }
         }
 
+        // Optional name updates
+        if (!string.IsNullOrWhiteSpace(request.FirstName) || !string.IsNullOrWhiteSpace(request.LastName))
+        {
+            if (string.IsNullOrWhiteSpace(request.FirstName) || string.IsNullOrWhiteSpace(request.LastName))
+            {
+                return BadRequest(new ApiErrorResponse
+                {
+                    StatusCode = StatusCodes.Status400BadRequest,
+                    Message = "Ad və soyad boş ola bilməz."
+                });
+            }
+
+            user.FirstName = request.FirstName.Trim();
+            user.LastName = request.LastName.Trim();
+            if (request.FatherName is not null)
+            {
+                user.FatherName = string.IsNullOrWhiteSpace(request.FatherName) ? null : request.FatherName.Trim();
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(request.FullName))
+        {
+            var parts = request.FullName
+                .Trim()
+                .Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+            if (parts.Length < 2)
+            {
+                return BadRequest(new ApiErrorResponse
+                {
+                    StatusCode = StatusCodes.Status400BadRequest,
+                    Message = "Əməkdaşın adı və soyadı tam daxil edilməlidir."
+                });
+            }
+
+            user.FirstName = parts[0];
+            user.LastName = parts[1];
+            user.FatherName = parts.Length >= 3 ? string.Join(" ", parts.Skip(2)) : null;
+        }
+
+        // Optional email update
+        if (!string.IsNullOrWhiteSpace(request.Email))
+        {
+            var normalizedEmail = request.Email.Trim().ToLowerInvariant();
+            if (!normalizedEmail.Contains('@'))
+            {
+                normalizedEmail += requiredEmailDomain;
+            }
+
+            if (!normalizedEmail.EndsWith(requiredEmailDomain, StringComparison.OrdinalIgnoreCase) ||
+                normalizedEmail.Length <= requiredEmailDomain.Length ||
+                normalizedEmail.IndexOf('@') != normalizedEmail.Length - requiredEmailDomain.Length)
+            {
+                return BadRequest(new ApiErrorResponse
+                {
+                    StatusCode = StatusCodes.Status400BadRequest,
+                    Message = "Yalnız @customs.gov.az domenli xidməti e-poçt ünvanı qəbul olunur."
+                });
+            }
+
+            if (isPrimaryAdmin && !string.Equals(normalizedEmail, "admin@customs.gov.az", StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new ApiErrorResponse
+                {
+                    StatusCode = StatusCodes.Status400BadRequest,
+                    Message = "Əsas sistem administratorunun (admin@customs.gov.az) e-poçt ünvanı dəyişdirilə bilməz."
+                });
+            }
+
+            if (!string.Equals(user.Email, normalizedEmail, StringComparison.OrdinalIgnoreCase))
+            {
+                var duplicateEmail = await _db.Users
+                    .AsNoTracking()
+                    .AnyAsync(u => u.Email == normalizedEmail && u.Id != id, cancellationToken);
+
+                if (duplicateEmail)
+                {
+                    return Conflict(new ApiErrorResponse
+                    {
+                        StatusCode = StatusCodes.Status409Conflict,
+                        Message = "Bu e-poçt ünvanı artıq başqa əməkdaşda istifadə olunur."
+                    });
+                }
+
+                user.Email = normalizedEmail;
+            }
+        }
+
+        // Optional password update (if empty, keep existing hash)
+        if (!string.IsNullOrWhiteSpace(request.Password))
+        {
+            var passwordErrors = PasswordPolicyValidator.Validate(request.Password);
+            if (passwordErrors.Count > 0)
+            {
+                return BadRequest(new ApiErrorResponse
+                {
+                    StatusCode = StatusCodes.Status400BadRequest,
+                    Message = "Yeni şifrə təhlükəsizlik tələblərinə cavab vermir.",
+                    Errors = passwordErrors
+                });
+            }
+
+            user.PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password, workFactor: 11);
+        }
+
+        if (request.PhoneNumber is not null)
+        {
+            user.PhoneNumber = string.IsNullOrWhiteSpace(request.PhoneNumber) ? null : request.PhoneNumber.Trim();
+        }
+
         user.RoleId = request.RoleId;
         user.DepartmentId = request.DepartmentId;
         user.Position = string.IsNullOrWhiteSpace(request.Position) ? null : request.Position.Trim();
         user.IsActive = request.IsActive;
 
-        await _db.SaveChangesAsync(cancellationToken);
-        return Ok(new { message = "İstifadəçi məlumatları yeniləndi." });
+        try
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateException)
+        {
+            return Conflict(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status409Conflict,
+                Message = "İstifadəçi yenilənərkən məlumat konflikti baş verdi. E-poçt ünvanının unikal olduğunu yoxlayın."
+            });
+        }
+
+        return Ok(new
+        {
+            message = "İstifadəçi məlumatları yeniləndi.",
+            user = new AdminUserDto
+            {
+                Id = user.Id,
+                FirstName = user.FirstName,
+                LastName = user.LastName,
+                FatherName = user.FatherName,
+                FullName = user.FullName,
+                Email = user.Email,
+                Position = user.Position,
+                PhoneNumber = user.PhoneNumber,
+                RoleId = targetRole.Id,
+                RoleName = targetRole.Name,
+                DepartmentId = targetDept.Id,
+                DepartmentCode = targetDept.Code,
+                DepartmentName = targetDept.Name,
+                IsActive = user.IsActive,
+                CreatedAt = user.CreatedAt,
+                LastLoginAt = user.LastLoginAt
+            }
+        });
     }
 
     [HttpDelete("api/admin/users/{id:int}")]

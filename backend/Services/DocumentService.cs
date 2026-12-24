@@ -12,17 +12,20 @@ public class DocumentService : IDocumentService
     private readonly AppDbContext _db;
     private readonly INotificationService _notificationService;
     private readonly IWorkflowService _workflowService;
+    private readonly IPdfExportService _pdfExportService;
     private readonly ILogger<DocumentService> _logger;
 
     public DocumentService(
         AppDbContext db,
         INotificationService notificationService,
         IWorkflowService workflowService,
+        IPdfExportService pdfExportService,
         ILogger<DocumentService> logger)
     {
         _db = db;
         _notificationService = notificationService;
         _workflowService = workflowService;
+        _pdfExportService = pdfExportService;
         _logger = logger;
     }
 
@@ -231,7 +234,7 @@ public class DocumentService : IDocumentService
             await _db.SaveChangesAsync(cancellationToken);
         }
 
-        var detail = await LoadDocumentDetailAsync(id, cancellationToken);
+        var detail = await LoadDocumentDetailAsync(id, currentUserId, cancellationToken);
         return new ServiceResult<DocumentDetailDto>(true, StatusCodes.Status200OK, detail);
     }
 
@@ -326,32 +329,38 @@ public class DocumentService : IDocumentService
             {
                 await _db.SaveChangesAsync(cancellationToken);
 
-                if (request.InitialWorkflowSteps is { Count: > 0 })
+                var (combinedSteps, combineError) = BuildCombinedWorkflowSteps(
+                    request.InitialWorkflowSteps,
+                    request.AssignedToUserId,
+                    request.AssignedActionType);
+
+                if (combineError is not null)
                 {
-                    await _workflowService.SetupWorkflowAsync(
+                    return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status400BadRequest, ErrorMessage: combineError);
+                }
+
+                if (combinedSteps.Count > 0)
+                {
+                    var wfResult = await _workflowService.SetupWorkflowAsync(
                         document.Id,
                         new SetupWorkflowRequest
                         {
-                            ExecutionMode = "Sequential",
-                            Steps = request.InitialWorkflowSteps
+                            ExecutionMode = string.IsNullOrWhiteSpace(request.WorkflowExecutionMode)
+                                ? "Sequential"
+                                : request.WorkflowExecutionMode.Trim(),
+                            Steps = combinedSteps
                         },
                         currentUserId,
                         ipAddress,
                         cancellationToken);
-                }
-                else if (document.AssignedToUserId.HasValue && document.AssignedToUserId.Value != currentUserId)
-                {
-                    await _notificationService.NotifyUserAsync(
-                        userId: document.AssignedToUserId.Value,
-                        title: $"Yeni sənəd təyin edildi: {document.RegistrationNumber}",
-                        message: $"\"{document.Title}\" ({document.DocumentType} / {document.Direction}) sənədi sizə yönləndirildi.",
-                        type: "Document",
-                        documentId: document.Id,
-                        actionUrl: $"/documents/{document.Id}",
-                        cancellationToken: cancellationToken);
+
+                    if (!wfResult.IsSuccess)
+                    {
+                        return new ServiceResult<DocumentDetailDto>(false, wfResult.StatusCode, ErrorMessage: wfResult.ErrorMessage);
+                    }
                 }
 
-                var detail = await LoadDocumentDetailAsync(document.Id, cancellationToken);
+                var detail = await LoadDocumentDetailAsync(document.Id, currentUserId, cancellationToken);
                 return new ServiceResult<DocumentDetailDto>(true, StatusCodes.Status201Created, detail);
             }
             catch (DbUpdateException ex) when (attempt < 2)
@@ -381,6 +390,14 @@ public class DocumentService : IDocumentService
         if (document is null)
         {
             return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status404NotFound, ErrorMessage: "Sənəd tapılmadı.");
+        }
+
+        if (document.CreatedByUserId != currentUserId)
+        {
+            return new ServiceResult<DocumentDetailDto>(
+                false,
+                StatusCodes.Status403Forbidden,
+                ErrorMessage: "Yalnız sənədi yaradan müəllif onu redaktə edə bilər.");
         }
 
         var validationError = await ValidateCatalogAndRelationsAsync(
@@ -508,7 +525,128 @@ public class DocumentService : IDocumentService
 
         await _db.SaveChangesAsync(cancellationToken);
 
-        var detail = await LoadDocumentDetailAsync(document.Id, cancellationToken);
+        // Preserve existing approval/signature steps unless the user explicitly edited the route
+        if (request.UpdateWorkflowSteps)
+        {
+            var (combinedSteps, combineError) = BuildCombinedWorkflowSteps(
+                request.WorkflowSteps,
+                document.AssignedToUserId,
+                request.AssignedActionType);
+
+            if (combineError is not null)
+            {
+                return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status400BadRequest, ErrorMessage: combineError);
+            }
+
+            if (combinedSteps.Count > 0)
+            {
+                var wfUpdateResult = await _workflowService.SetupWorkflowAsync(
+                    document.Id,
+                    new SetupWorkflowRequest
+                    {
+                        ExecutionMode = string.IsNullOrWhiteSpace(request.WorkflowExecutionMode)
+                            ? "Sequential"
+                            : request.WorkflowExecutionMode.Trim(),
+                        Steps = combinedSteps
+                    },
+                    currentUserId,
+                    ipAddress,
+                    cancellationToken);
+
+                if (!wfUpdateResult.IsSuccess)
+                {
+                    return new ServiceResult<DocumentDetailDto>(false, wfUpdateResult.StatusCode, ErrorMessage: wfUpdateResult.ErrorMessage);
+                }
+            }
+            else
+            {
+                var existingSteps = await _db.DocumentApprovalSteps
+                    .Where(s => s.DocumentId == document.Id)
+                    .ToListAsync(cancellationToken);
+
+                if (existingSteps.Count > 0)
+                {
+                    _db.DocumentApprovalSteps.RemoveRange(existingSteps);
+                    await _db.SaveChangesAsync(cancellationToken);
+                }
+            }
+        }
+        else if (document.AssignedToUserId.HasValue)
+        {
+            var existingOrdered = await _db.DocumentApprovalSteps
+                .Where(s => s.DocumentId == document.Id)
+                .OrderBy(s => s.StageNumber)
+                .ThenBy(s => s.StepOrder)
+                .ToListAsync(cancellationToken);
+
+            var normalizedFinalAction = WorkflowService.NormalizeActionType(request.AssignedActionType);
+
+            if (existingOrdered.Count == 0)
+            {
+                var wfInitResult = await _workflowService.SetupWorkflowAsync(
+                    document.Id,
+                    new SetupWorkflowRequest
+                    {
+                        ExecutionMode = "Sequential",
+                        Steps = new List<CreateApprovalStepItem>
+                        {
+                            new()
+                            {
+                                StepTitle = "Yekun məsul şəxs",
+                                ActionType = normalizedFinalAction,
+                                ApproverUserId = document.AssignedToUserId.Value,
+                                StageNumber = 1
+                            }
+                        }
+                    },
+                    currentUserId,
+                    ipAddress,
+                    cancellationToken);
+
+                if (!wfInitResult.IsSuccess)
+                {
+                    return new ServiceResult<DocumentDetailDto>(false, wfInitResult.StatusCode, ErrorMessage: wfInitResult.ErrorMessage);
+                }
+            }
+            else
+            {
+                var lastStep = existingOrdered[^1];
+                var finalChanged = lastStep.ApproverUserId != document.AssignedToUserId.Value ||
+                                   (!string.IsNullOrWhiteSpace(request.AssignedActionType) &&
+                                    !string.Equals(lastStep.ActionType, normalizedFinalAction, StringComparison.Ordinal));
+
+                if (finalChanged && !WorkflowService.IsCompletedStepStatus(lastStep.Status) && lastStep.Status != "Ləğv edildi")
+                {
+                    if (existingOrdered.Take(existingOrdered.Count - 1).Any(s => s.ApproverUserId == document.AssignedToUserId.Value))
+                    {
+                        return new ServiceResult<DocumentDetailDto>(
+                            false,
+                            StatusCodes.Status400BadRequest,
+                            ErrorMessage: "Yekun məsul şəxs artıq ara mərhələdə mövcuddur; təkrar seçilə bilməz.");
+                    }
+
+                    var stepEditResult = await _workflowService.UpdateWorkflowStepAsync(
+                        document.Id,
+                        lastStep.Id,
+                        new UpdateWorkflowStepRequest
+                        {
+                            StepTitle = string.IsNullOrWhiteSpace(lastStep.StepTitle) ? "Yekun məsul şəxs" : lastStep.StepTitle,
+                            ActionType = string.IsNullOrWhiteSpace(request.AssignedActionType) ? lastStep.ActionType : normalizedFinalAction,
+                            ApproverUserId = document.AssignedToUserId.Value
+                        },
+                        currentUserId,
+                        ipAddress,
+                        cancellationToken);
+
+                    if (!stepEditResult.IsSuccess)
+                    {
+                        return new ServiceResult<DocumentDetailDto>(false, stepEditResult.StatusCode, ErrorMessage: stepEditResult.ErrorMessage);
+                    }
+                }
+            }
+        }
+
+        var detail = await LoadDocumentDetailAsync(document.Id, currentUserId, cancellationToken);
         return new ServiceResult<DocumentDetailDto>(true, StatusCodes.Status200OK, detail);
     }
 
@@ -535,10 +673,18 @@ public class DocumentService : IDocumentService
             return new ServiceResult<DocumentDetailDto>(false, StatusCodes.Status404NotFound, ErrorMessage: "Sənəd tapılmadı.");
         }
 
+        if (document.CreatedByUserId != currentUserId)
+        {
+            return new ServiceResult<DocumentDetailDto>(
+                false,
+                StatusCodes.Status403Forbidden,
+                ErrorMessage: "Yalnız sənədi yaradan müəllif statusu birbaşa dəyişdirə bilər.");
+        }
+
         var oldStatus = document.Status;
         if (string.Equals(oldStatus, newStatus, StringComparison.Ordinal))
         {
-            var unchanged = await LoadDocumentDetailAsync(document.Id, cancellationToken);
+            var unchanged = await LoadDocumentDetailAsync(document.Id, currentUserId, cancellationToken);
             return new ServiceResult<DocumentDetailDto>(true, StatusCodes.Status200OK, unchanged);
         }
 
@@ -593,7 +739,7 @@ public class DocumentService : IDocumentService
 
         await _db.SaveChangesAsync(cancellationToken);
 
-        var detail = await LoadDocumentDetailAsync(document.Id, cancellationToken);
+        var detail = await LoadDocumentDetailAsync(document.Id, currentUserId, cancellationToken);
         return new ServiceResult<DocumentDetailDto>(true, StatusCodes.Status200OK, detail);
     }
 
@@ -606,6 +752,14 @@ public class DocumentService : IDocumentService
         if (document is null)
         {
             return new ServiceResult<bool>(false, StatusCodes.Status404NotFound, ErrorMessage: "Sənəd tapılmadı.");
+        }
+
+        var relatedNotifications = await _db.Notifications
+            .Where(n => n.DocumentId == id)
+            .ToListAsync(cancellationToken);
+        if (relatedNotifications.Count > 0)
+        {
+            _db.Notifications.RemoveRange(relatedNotifications);
         }
 
         _db.Documents.Remove(document);
@@ -811,6 +965,66 @@ public class DocumentService : IDocumentService
         return (regNumber, barcodeValue);
     }
 
+    private static (List<CreateApprovalStepItem> Steps, string? ErrorMessage) BuildCombinedWorkflowSteps(
+        List<CreateApprovalStepItem>? rawSteps,
+        int? finalUserId,
+        string? finalActionType)
+    {
+        var steps = (rawSteps ?? new List<CreateApprovalStepItem>())
+            .Select(s => new CreateApprovalStepItem
+            {
+                StepTitle = s.StepTitle?.Trim() ?? string.Empty,
+                ActionType = WorkflowService.NormalizeActionType(s.ActionType),
+                ApproverUserId = s.ApproverUserId,
+                StageNumber = s.StageNumber
+            })
+            .ToList();
+
+        if (finalUserId.HasValue)
+        {
+            var normalizedFinalAction = WorkflowService.NormalizeActionType(finalActionType);
+
+            // Check if final user appears in an intermediate (non-last) position
+            var hasDuplicateInIntermediate = steps.Count > 1 &&
+                steps.Take(steps.Count - 1).Any(s => s.ApproverUserId == finalUserId.Value);
+
+            if (hasDuplicateInIntermediate)
+            {
+                return (steps, "Yekun məsul şəxs ara mərhələ kimi təkrar seçilə bilməz.");
+            }
+
+            // Avoid duplicating if the caller already included the final user as the last step
+            if (steps.Count > 0 && steps[^1].ApproverUserId == finalUserId.Value)
+            {
+                if (!string.IsNullOrWhiteSpace(finalActionType))
+                {
+                    steps[^1].ActionType = normalizedFinalAction;
+                }
+                if (string.IsNullOrWhiteSpace(steps[^1].StepTitle))
+                {
+                    steps[^1].StepTitle = "Yekun məsul şəxs";
+                }
+            }
+            else
+            {
+                steps.Add(new CreateApprovalStepItem
+                {
+                    StepTitle = "Yekun məsul şəxs",
+                    ActionType = normalizedFinalAction,
+                    ApproverUserId = finalUserId.Value,
+                    StageNumber = steps.Count + 1
+                });
+            }
+        }
+
+        for (var i = 0; i < steps.Count; i++)
+        {
+            steps[i].StageNumber = i + 1;
+        }
+
+        return (steps, null);
+    }
+
     public static string BuildQrCodePayload(
         string registrationNumber,
         DateTime registrationDate,
@@ -825,7 +1039,10 @@ public class DocumentService : IDocumentService
         return $"{core}|CHK:{checksum}";
     }
 
-    private async Task<DocumentDetailDto> LoadDocumentDetailAsync(int id, CancellationToken cancellationToken)
+    private async Task<DocumentDetailDto> LoadDocumentDetailAsync(
+        int id,
+        int? requestingUserId = null,
+        CancellationToken cancellationToken = default)
     {
         var document = await _db.Documents
             .AsNoTracking()
@@ -833,9 +1050,17 @@ public class DocumentService : IDocumentService
             .Include(d => d.ReceiverDepartment)
             .Include(d => d.CreatedByUser).ThenInclude(u => u.Role)
             .Include(d => d.AssignedToUser)
+            .Include(d => d.ApprovalSteps)
             .Include(d => d.Versions).ThenInclude(v => v.CreatedByUser)
             .Include(d => d.AuditLogs).ThenInclude(a => a.User).ThenInclude(u => u.Role)
             .FirstAsync(d => d.Id == id, cancellationToken);
+
+        var activeWorkflowStepId = document.ApprovalSteps
+            .Where(s => s.Status == "Aktiv")
+            .OrderBy(s => s.StageNumber)
+            .ThenBy(s => s.StepOrder)
+            .Select(s => (int?)s.Id)
+            .FirstOrDefault();
 
         return new DocumentDetailDto
         {
@@ -867,6 +1092,11 @@ public class DocumentService : IDocumentService
             AssignedToUserName = document.AssignedToUser?.FullName,
             BarcodeValue = document.BarcodeValue,
             QrCodeValue = document.QrCodeValue,
+            QrPdfToken = _pdfExportService.GenerateQrToken(
+                document.Id,
+                requestingUserId ?? document.CreatedByUserId,
+                document.CurrentVersion),
+            QrPdfBaseUrl = _pdfExportService.ResolvePublicBaseUrl(),
             CurrentVersion = document.CurrentVersion,
             DueDate = document.DueDate,
             CreatedAt = document.CreatedAt,
@@ -877,6 +1107,8 @@ public class DocumentService : IDocumentService
             ArchiveFolderCode = document.ArchiveFolderCode,
             ArchiveReason = document.ArchiveReason,
             RetentionYears = document.RetentionYears,
+            CurrentWorkflowStepId = activeWorkflowStepId,
+            WorkflowStepCount = document.ApprovalSteps.Count,
             Versions = document.Versions
                 .OrderByDescending(v => v.VersionNumber)
                 .Select(MapToVersionDto)

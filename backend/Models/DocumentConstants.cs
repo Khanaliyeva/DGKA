@@ -59,8 +59,12 @@ public static class DocumentConstants
         public const string WorkflowApproved = "WorkflowApproved";
         public const string WorkflowReviewed = "WorkflowReviewed";
         public const string WorkflowSigned = "WorkflowSigned";
+        public const string WorkflowNotified = "WorkflowNotified";
         public const string WorkflowRejected = "WorkflowRejected";
         public const string WorkflowReturned = "WorkflowReturned";
+        public const string WorkflowForwarded = "WorkflowForwarded";
+        public const string WorkflowStepAdded = "WorkflowStepAdded";
+        public const string WorkflowStepUpdated = "WorkflowStepUpdated";
         public const string TaskAssigned = "TaskAssigned";
         public const string TaskAccepted = "TaskAccepted";
         public const string TaskUpdated = "TaskUpdated";
@@ -70,6 +74,8 @@ public static class DocumentConstants
         public const string DocumentArchived = "DocumentArchived";
         public const string DocumentRestored = "DocumentRestored";
         public const string ExternalIngested = "ExternalIngested";
+        public const string PdfExported = "PdfExported";
+        public const string QrPdfOpened = "QrPdfOpened";
 
         public static string GetDisplayName(string action) => action switch
         {
@@ -81,8 +87,12 @@ public static class DocumentConstants
             WorkflowApproved => "Razılıq verildi",
             WorkflowReviewed => "Rəy / Məlumat təsdiqləndi",
             WorkflowSigned => "Elektron imza ilə imzalandı",
+            WorkflowNotified => "Məlumatla tanış olundu",
             WorkflowRejected => "Geri qaytarıldı (Yaradana)",
             WorkflowReturned => "Əvvəlki mərhələyə geri qaytarıldı",
+            WorkflowForwarded => "Başqa əməkdaşa yönləndirildi",
+            WorkflowStepAdded => "Marşruta yeni mərhələ əlavə edildi",
+            WorkflowStepUpdated => "Marşrut mərhələsi redaktə edildi",
             TaskAssigned => "Dərkənar / Tapşırıq təyin edildi",
             TaskAccepted => "Tapşırıq qəbul edildi",
             TaskUpdated => "İcra hesabatı yeniləndi",
@@ -92,11 +102,13 @@ public static class DocumentConstants
             DocumentArchived => "Elektron arxivə köçürüldü",
             DocumentRestored => "Arxivdən bərpa edildi",
             ExternalIngested => "Xarici sistemdən qəbul edildi",
+            PdfExported => "PDF çıxarışı yaradıldı / baxıldı",
+            QrPdfOpened => "QR kod ilə PDF açıldı",
             _ => action
         };
     }
 
-    public static readonly string[] ApprovalActionTypes = { "Razılıq", "Rəy", "İmza", "Viza", "Razılaşdırma", "Təsdiq" };
+    public static readonly string[] ApprovalActionTypes = { "Razılıq", "Rəy", "İmza", "Məlumatlandırma", "Viza", "Razılaşdırma", "Təsdiq" };
     public static readonly string[] WorkflowExecutionModes = { "Sequential", "Parallel" };
     public static readonly string[] SignatureProviders = { "SİMA", "Asan İmza" };
     public static readonly string[] TaskPriorities = { "Adi", "Yüksək", "Təcili" };

@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   AlertCircle,
   AlertTriangle,
+  BellRing,
   Calendar,
   CheckCircle2,
   ClipboardCheck,
@@ -52,9 +53,26 @@ const INITIAL_FILTER = {
   search: '',
 }
 
+function buildInitialTaskFilter(searchParams) {
+  const filterParam = (searchParams.get('filter') || '').toLowerCase()
+  const statusParam = searchParams.get('status') || ''
+  return {
+    ...INITIAL_FILTER,
+    overdueOnly: filterParam === 'overdue',
+    dueSoonOnly: filterParam === 'duesoon',
+    status: statusParam,
+  }
+}
+
 export default function TasksPage() {
   const { user } = useAuth()
-  const [activeSection, setActiveSection] = useState('approvals') // 'approvals' | 'tasks'
+  const [searchParams] = useSearchParams()
+  const hasTaskQuery =
+    searchParams.get('tab') === 'tasks' ||
+    Boolean(searchParams.get('filter')) ||
+    Boolean(searchParams.get('status'))
+
+  const [activeSection, setActiveSection] = useState(() => (hasTaskQuery ? 'tasks' : 'approvals')) // 'approvals' | 'tasks'
 
   // Pending Approvals / Signatures queue
   const [pendingSteps, setPendingSteps] = useState([])
@@ -66,8 +84,8 @@ export default function TasksPage() {
   const [approvalSuccess, setApprovalSuccess] = useState('')
 
   // Tasks & Resolutions state
-  const [filters, setFilters] = useState(INITIAL_FILTER)
-  const [applied, setApplied] = useState(INITIAL_FILTER)
+  const [filters, setFilters] = useState(() => buildInitialTaskFilter(searchParams))
+  const [applied, setApplied] = useState(() => buildInitialTaskFilter(searchParams))
   const [data, setData] = useState({
     items: [],
     totalCount: 0,
@@ -122,8 +140,12 @@ export default function TasksPage() {
     setError('')
     setApprovalSuccess('')
 
-    if (payload.decision === 'Reject' && !payload.comment?.trim()) {
-      setError('Geri qaytarmaq üçün səbəb / qeyd mütləq daxil edilməlidir.')
+    if (payload.decision !== 'Notify' && !payload.comment?.trim()) {
+      setError(
+        payload.decision === 'Reject'
+          ? 'Geri qaytarmaq üçün səbəb / qeyd mütləq daxil edilməlidir.'
+          : 'Təsdiq etmək, rəy bildirmək və ya imzalamaq üçün rəy mətni mütləq daxil edilməlidir.'
+      )
       return
     }
 
@@ -132,12 +154,15 @@ export default function TasksPage() {
       await decideWorkflowStep(item.documentId, item.stepId, payload)
       setPendingSteps((prev) => prev.filter((x) => x.stepId !== item.stepId))
       setSignModalItem(null)
+      window.dispatchEvent(new Event('dgk:notifications-updated'))
       setApprovalSuccess(
         payload.decision === 'Reject'
           ? `${item.documentRegistrationNumber} nömrəli sənəd geri qaytarıldı.`
-          : payload.useDigitalSignature
-            ? `${item.documentRegistrationNumber} ${payload.signatureProvider} elektron imzası ilə imzalandı və növbəti mərhələyə ötürüldü.`
-            : `${item.documentRegistrationNumber} üzrə qərar təsdiqləndi və növbəti mərhələyə ötürüldü.`
+          : payload.decision === 'Notify'
+            ? `${item.documentRegistrationNumber} üzrə məlumatlandırma təsdiqləndi (Tanış olundu).`
+            : payload.useDigitalSignature
+              ? `${item.documentRegistrationNumber} ${payload.signatureProvider} elektron imzası ilə imzalandı və növbəti mərhələyə ötürüldü.`
+              : `${item.documentRegistrationNumber} üzrə qərar təsdiqləndi və növbəti mərhələyə ötürüldü.`
       )
     } catch (err) {
       setError(err.response?.data?.message || 'Qərar göndərilərkən xəta baş verdi.')
@@ -305,8 +330,9 @@ export default function TasksPage() {
             pendingSteps.map((item) => {
               const commentValue = stepComments[item.stepId] || ''
               const returnTarget = stepReturnTargets[item.stepId] || (item.stageNumber > 1 ? 'PreviousStage' : 'Creator')
-              const isSignOnly = item.actionType === 'İmza'
+              const isSign = item.actionType === 'İmza'
               const isReview = item.actionType === 'Rəy'
+              const isNotify = item.actionType === 'Məlumatlandırma'
 
               return (
                 <div
@@ -358,7 +384,7 @@ export default function TasksPage() {
                     </Link>
                   </div>
 
-                  {/* Decision Actions */}
+                  {/* Decision Actions (strictly matched to ActionType) */}
                   <div className="mt-4 space-y-2.5 border-t border-slate-100 pt-3">
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-12">
                       <input
@@ -367,10 +393,16 @@ export default function TasksPage() {
                         onChange={(e) =>
                           setStepComments((p) => ({ ...p, [item.stepId]: e.target.value }))
                         }
-                        placeholder="Razılıq/rəy qeydi və ya geri qaytarma səbəbi (geri qaytarma üçün məcburidir)..."
-                        className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-dgk-accent focus:outline-none sm:col-span-8"
+                        placeholder={
+                          isNotify
+                            ? 'İxtiyari qeyd (məs: Sənədlə tanış oldum)...'
+                            : 'Rəy / razılıq qeydi və ya geri qaytarma səbəbi (mütləq daxil edilməlidir *)...'
+                        }
+                        className={`w-full rounded-xl border border-slate-300 px-3 py-2 text-xs focus:border-dgk-accent focus:outline-none ${
+                          !isNotify && item.stageNumber > 1 ? 'sm:col-span-8' : 'sm:col-span-12'
+                        }`}
                       />
-                      {item.stageNumber > 1 && (
+                      {!isNotify && item.stageNumber > 1 && (
                         <select
                           value={returnTarget}
                           onChange={(e) =>
@@ -385,59 +417,119 @@ export default function TasksPage() {
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      {!isSignOnly && (
+                      {isNotify ? (
                         <button
                           type="button"
                           disabled={approvalBusyId === item.stepId}
                           onClick={() =>
                             handleWorkflowDecision(item, {
-                              decision: isReview ? 'Review' : 'Approve',
-                              comment: commentValue.trim() || null,
+                              decision: 'Notify',
+                              comment: commentValue.trim() || 'Tanış oldum / Məlumatı qəbul etdim',
                               useDigitalSignature: false,
                             })
                           }
-                          className="inline-flex items-center gap-1.5 rounded-xl bg-dgk-navy px-3.5 py-2 text-xs font-semibold text-white hover:bg-dgk-blue disabled:opacity-60"
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-cyan-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-cyan-800 disabled:opacity-60"
                         >
-                          {isReview ? (
-                            <>
-                              <Eye className="h-3.5 w-3.5" />
-                              Rəyi təsdiqlə
-                            </>
-                          ) : (
-                            <>
-                              <CheckCircle2 className="h-3.5 w-3.5" />
-                              Razılıq ver
-                            </>
-                          )}
+                          <BellRing className="h-4 w-4" />
+                          Məlumatı qəbul etdim
                         </button>
+                      ) : isSign ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={approvalBusyId === item.stepId}
+                            onClick={() => setSignModalItem(item)}
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
+                          >
+                            <FileSignature className="h-4 w-4" />
+                            İmzala (SİMA / Asan İmza)
+                          </button>
+                          <button
+                            type="button"
+                            disabled={approvalBusyId === item.stepId}
+                            onClick={() =>
+                              handleWorkflowDecision(item, {
+                                decision: 'Reject',
+                                comment: commentValue.trim(),
+                                returnTarget: item.stageNumber > 1 ? returnTarget : 'Creator',
+                                useDigitalSignature: false,
+                              })
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            Rədd et / Geri qaytar
+                          </button>
+                        </>
+                      ) : isReview ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={approvalBusyId === item.stepId}
+                            onClick={() =>
+                              handleWorkflowDecision(item, {
+                                decision: 'Review',
+                                comment: commentValue.trim(),
+                                useDigitalSignature: false,
+                              })
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-dgk-navy px-3.5 py-2 text-xs font-semibold text-white hover:bg-dgk-blue disabled:opacity-60"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            Rəyi təsdiqlə
+                          </button>
+                          <button
+                            type="button"
+                            disabled={approvalBusyId === item.stepId}
+                            onClick={() =>
+                              handleWorkflowDecision(item, {
+                                decision: 'Reject',
+                                comment: commentValue.trim(),
+                                returnTarget: item.stageNumber > 1 ? returnTarget : 'Creator',
+                                useDigitalSignature: false,
+                              })
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            Geri qaytar
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={approvalBusyId === item.stepId}
+                            onClick={() =>
+                              handleWorkflowDecision(item, {
+                                decision: 'Approve',
+                                comment: commentValue.trim(),
+                                useDigitalSignature: false,
+                              })
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl bg-dgk-navy px-3.5 py-2 text-xs font-semibold text-white hover:bg-dgk-blue disabled:opacity-60"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5" />
+                            Razılıq ver
+                          </button>
+                          <button
+                            type="button"
+                            disabled={approvalBusyId === item.stepId}
+                            onClick={() =>
+                              handleWorkflowDecision(item, {
+                                decision: 'Reject',
+                                comment: commentValue.trim(),
+                                returnTarget: item.stageNumber > 1 ? returnTarget : 'Creator',
+                                useDigitalSignature: false,
+                              })
+                            }
+                            className="inline-flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                            Rədd et / Geri qaytar
+                          </button>
+                        </>
                       )}
-
-                      <button
-                        type="button"
-                        disabled={approvalBusyId === item.stepId}
-                        onClick={() => setSignModalItem(item)}
-                        className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 px-3.5 py-2 text-xs font-bold text-white hover:bg-emerald-800 disabled:opacity-60"
-                      >
-                        <FileSignature className="h-4 w-4" />
-                        İmzala (SİMA / Asan İmza)
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={approvalBusyId === item.stepId}
-                        onClick={() =>
-                          handleWorkflowDecision(item, {
-                            decision: 'Reject',
-                            comment: commentValue.trim(),
-                            returnTarget: item.stageNumber > 1 ? returnTarget : 'Creator',
-                            useDigitalSignature: false,
-                          })
-                        }
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
-                      >
-                        <XCircle className="h-3.5 w-3.5" />
-                        Geri qaytar
-                      </button>
                     </div>
                   </div>
                 </div>
@@ -775,6 +867,7 @@ export default function TasksPage() {
 
       {/* Digital Signature Modal for Pending Workflow Approvals */}
       <DigitalSignatureModal
+        key={signModalItem?.stepId || 'closed'}
         open={Boolean(signModalItem)}
         onClose={() => setSignModalItem(null)}
         step={

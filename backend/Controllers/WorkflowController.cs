@@ -50,9 +50,10 @@ public class WorkflowController : ControllerBase
     }
 
     [HttpPost("api/documents/{documentId:int}/workflow")]
-    [Authorize(Policy = Permissions.Edit)]
+    [Authorize]
     [ProducesResponseType(typeof(IReadOnlyList<ApprovalStepDto>), StatusCodes.Status201Created)]
     [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
     public async Task<IActionResult> SetupWorkflow(
         int documentId,
         [FromBody] SetupWorkflowRequest request,
@@ -107,8 +108,94 @@ public class WorkflowController : ControllerBase
         return ToActionResult(result);
     }
 
+    /// <summary>
+    /// Cari mərhələdəki istifadəçi, təyin edilmiş icraçı və ya müəllif tərəfindən sənədi başqa əməkdaşa yönləndirir.
+    /// </summary>
+    [HttpPost("api/documents/{documentId:int}/workflow/forward")]
+    [Authorize]
+    [ProducesResponseType(typeof(IReadOnlyList<ApprovalStepDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
+    public async Task<IActionResult> ForwardDocument(
+        int documentId,
+        [FromBody] ForwardDocumentRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentUserId(out var userId))
+        {
+            return Unauthorized();
+        }
+
+        var result = await _workflowService.ForwardDocumentAsync(
+            documentId,
+            request,
+            userId,
+            HttpContext.Connection.RemoteIpAddress?.ToString(),
+            cancellationToken);
+
+        return ToActionResult(result);
+    }
+
+    /// <summary>
+    /// Cari mərhələdəki istifadəçi, təyin edilmiş icraçı və ya müəllif tərəfindən marşruta yeni mərhələ/iştirakçı əlavə edir.
+    /// </summary>
+    [HttpPost("api/documents/{documentId:int}/workflow/steps")]
+    [Authorize]
+    [ProducesResponseType(typeof(IReadOnlyList<ApprovalStepDto>), StatusCodes.Status201Created)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
+    public async Task<IActionResult> AddWorkflowStep(
+        int documentId,
+        [FromBody] AddWorkflowStepRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentUserId(out var userId))
+        {
+            return Unauthorized();
+        }
+
+        var result = await _workflowService.AddWorkflowStepAsync(
+            documentId,
+            request,
+            userId,
+            HttpContext.Connection.RemoteIpAddress?.ToString(),
+            cancellationToken);
+
+        return ToActionResult(result);
+    }
+
+    /// <summary>
+    /// Hələ tamamlanmamış marşrut mərhələsinin adını, əməliyyat növünü və məsul əməkdaşını redaktə edir.
+    /// </summary>
+    [HttpPut("api/documents/{documentId:int}/workflow/steps/{stepId:int}")]
+    [Authorize]
+    [ProducesResponseType(typeof(IReadOnlyList<ApprovalStepDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
+    public async Task<IActionResult> UpdateWorkflowStep(
+        int documentId,
+        int stepId,
+        [FromBody] UpdateWorkflowStepRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (!TryGetCurrentUserId(out var userId))
+        {
+            return Unauthorized();
+        }
+
+        var result = await _workflowService.UpdateWorkflowStepAsync(
+            documentId,
+            stepId,
+            request,
+            userId,
+            HttpContext.Connection.RemoteIpAddress?.ToString(),
+            cancellationToken);
+
+        return ToActionResult(result);
+    }
+
     private bool TryGetCurrentUserId(out int userId) =>
-        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out userId);
+        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub"), out userId);
 
     private IActionResult ToActionResult<T>(ServiceResult<T> result)
     {

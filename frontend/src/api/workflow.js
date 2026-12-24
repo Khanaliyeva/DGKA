@@ -27,6 +27,21 @@ export async function decideWorkflowStep(documentId, stepId, payload) {
   return data
 }
 
+export async function forwardDocument(documentId, payload) {
+  const { data } = await api.post(`/documents/${documentId}/workflow/forward`, payload)
+  return data
+}
+
+export async function addWorkflowStep(documentId, payload) {
+  const { data } = await api.post(`/documents/${documentId}/workflow/steps`, payload)
+  return data
+}
+
+export async function updateWorkflowStep(documentId, stepId, payload) {
+  const { data } = await api.put(`/documents/${documentId}/workflow/steps/${stepId}`, payload)
+  return data
+}
+
 // ==================== RESOLUTIONS & TASKS ====================
 
 export async function getTasks(params = {}) {

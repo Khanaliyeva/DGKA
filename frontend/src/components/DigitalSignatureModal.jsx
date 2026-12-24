@@ -63,10 +63,14 @@ export default function DigitalSignatureModal({
       setLocalError('Təsdiq kodu ən azı 4 simvoldan ibarət olmalıdır.')
       return
     }
+    if (!comment.trim()) {
+      setLocalError('İmzalamaq üçün rəy / imza qeydi mütləq daxil edilməlidir.')
+      return
+    }
 
     await onConfirm({
-      decision: 'Approve',
-      comment: comment.trim() || `${provider} elektron imzası ilə imzalandı.`,
+      decision: 'Sign',
+      comment: comment.trim(),
       useDigitalSignature: true,
       signatureProvider: provider,
       signerIdentifier: signerIdentifier.trim(),
@@ -182,12 +186,15 @@ export default function DigitalSignatureModal({
 
           <div>
             <label className="mb-1 block text-xs font-semibold text-slate-700">
-              İmza qeydi / Şərh (ixtiyari)
+              Rəy / İmza qeydi <span className="font-bold text-rose-500">*</span>
             </label>
             <input
               type="text"
               value={comment}
-              onChange={(e) => setComment(e.target.value)}
+              onChange={(e) => {
+                setLocalError('')
+                setComment(e.target.value)
+              }}
               placeholder="Məs: Sənəd rəsmi qaydada yoxlanıldı və imzalandı"
               className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-dgk-accent focus:ring-2 focus:ring-dgk-accent/20 focus:outline-none"
             />

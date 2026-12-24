@@ -13,10 +13,12 @@ namespace DgkEsd.Api.Controllers;
 public class DocumentsController : ControllerBase
 {
     private readonly IDocumentService _documentService;
+    private readonly IPdfExportService _pdfExportService;
 
-    public DocumentsController(IDocumentService documentService)
+    public DocumentsController(IDocumentService documentService, IPdfExportService pdfExportService)
     {
         _documentService = documentService;
+        _pdfExportService = pdfExportService;
     }
 
     /// <summary>
@@ -148,6 +150,93 @@ public class DocumentsController : ControllerBase
     }
 
     /// <summary>
+    /// Sənədin məlumatlarını, başlığını, rəsmi məzmununu və əlavə fayllarını ardıcıl birləşdirən PDF qaytarır.
+    /// Həm autentifikasiya olunmuş istifadəçilər (JWT), həm də QR kodun imzalı HMAC tokeni (?token=...) ilə əlçatandır.
+    /// </summary>
+    [HttpGet("{id:int}/qr-pdf")]
+    [AllowAnonymous]
+    [ResponseCache(Duration = 0, Location = ResponseCacheLocation.None, NoStore = true)]
+    [Produces("application/pdf")]
+    [ProducesResponseType(typeof(FileContentResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(typeof(ApiErrorResponse), StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> GetQrPdf(
+        int id,
+        [FromQuery] string? token = null,
+        [FromQuery] bool download = false,
+        CancellationToken cancellationToken = default)
+    {
+        int auditUserId;
+        bool openedViaQr;
+
+        if (!string.IsNullOrWhiteSpace(token))
+        {
+            var tokenValidation = _pdfExportService.ValidateQrToken(token, id);
+            if (!tokenValidation.IsValid)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new ApiErrorResponse
+                {
+                    StatusCode = StatusCodes.Status403Forbidden,
+                    Message = tokenValidation.ErrorMessage ?? "QR doğrulama tokeni etibarsızdır."
+                });
+            }
+
+            auditUserId = TryGetCurrentUserId(out var authedId) ? authedId : tokenValidation.IssuedByUserId;
+            openedViaQr = true;
+        }
+        else if (User.Identity?.IsAuthenticated == true && TryGetCurrentUserId(out var currentUserId))
+        {
+            var hasReadPermission =
+                User.IsInRole("Admin") ||
+                User.Claims.Any(c =>
+                    string.Equals(c.Type, "permission", StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(c.Value, Permissions.Read, StringComparison.OrdinalIgnoreCase));
+
+            if (!hasReadPermission)
+            {
+                return StatusCode(StatusCodes.Status403Forbidden, new ApiErrorResponse
+                {
+                    StatusCode = StatusCodes.Status403Forbidden,
+                    Message = "Bu sənədin PDF çıxarışına baxmaq üçün icazəniz yoxdur."
+                });
+            }
+
+            auditUserId = currentUserId;
+            openedViaQr = false;
+        }
+        else
+        {
+            return Unauthorized(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status401Unauthorized,
+                Message = "PDF sənədinə baxmaq üçün sistemə daxil olun və ya etibarlı QR doğrulama linkindən istifadə edin."
+            });
+        }
+
+        var result = await _pdfExportService.GenerateDocumentPdfAsync(
+            id,
+            auditUserId,
+            openedViaQr,
+            download,
+            GetClientIp(),
+            cancellationToken);
+
+        if (!result.IsSuccess || result.Data is null)
+        {
+            return ToActionResult(result);
+        }
+
+        var dispositionType = download ? "attachment" : "inline";
+        Response.Headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0";
+        Response.Headers["Pragma"] = "no-cache";
+        Response.Headers["Expires"] = "0";
+        Response.Headers["Vary"] = "Authorization";
+        Response.Headers["Content-Disposition"] = $"{dispositionType}; filename=\"{result.Data.FileName}\"";
+        return File(result.Data.PdfBytes, "application/pdf");
+    }
+
+    /// <summary>
     /// Sənədin bütün versiya tarixçəsi.
     /// </summary>
     [HttpGet("{id:int}/versions")]
@@ -173,7 +262,7 @@ public class DocumentsController : ControllerBase
 
     private bool TryGetCurrentUserId(out int userId)
     {
-        var claim = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        var claim = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
         return int.TryParse(claim, out userId);
     }
 

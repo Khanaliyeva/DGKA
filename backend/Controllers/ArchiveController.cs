@@ -177,6 +177,7 @@ public class ArchiveController : ControllerBase
     /// İcra olunmuş və ya qüvvədən düşmüş sənədi elektron arxivə köçürür.
     /// </summary>
     [HttpPost("documents/{id:int}")]
+    [HttpPost("/api/documents/{id:int}/archive")]
     [Authorize(Policy = Permissions.Archive)]
     public async Task<IActionResult> ArchiveDocument(
         int id,
@@ -195,6 +196,15 @@ public class ArchiveController : ControllerBase
             {
                 StatusCode = StatusCodes.Status404NotFound,
                 Message = "Sənəd tapılmadı."
+            });
+        }
+
+        if (document.CreatedByUserId != userId)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+                Message = "Yalnız sənədi yaradan müəllif onu elektron arxivə köçürə bilər."
             });
         }
 
@@ -284,6 +294,15 @@ public class ArchiveController : ControllerBase
             });
         }
 
+        if (document.CreatedByUserId != userId)
+        {
+            return StatusCode(StatusCodes.Status403Forbidden, new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+                Message = "Yalnız sənədi yaradan müəllif onu arxivdən bərpa edə bilər."
+            });
+        }
+
         var now = DateTime.UtcNow;
         var oldStatus = document.Status;
         document.Status = "Təsdiqlənmiş";
@@ -334,5 +353,5 @@ public class ArchiveController : ControllerBase
     }
 
     private bool TryGetCurrentUserId(out int userId) =>
-        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out userId);
+        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub"), out userId);
 }

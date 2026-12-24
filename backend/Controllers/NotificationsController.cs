@@ -79,5 +79,5 @@ public class NotificationsController : ControllerBase
     }
 
     private bool TryGetCurrentUserId(out int userId) =>
-        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier), out userId);
+        int.TryParse(User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub"), out userId);
 }

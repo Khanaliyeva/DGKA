@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   AlertCircle,
   ChevronLeft,
@@ -24,15 +24,15 @@ import {
   formatDate,
 } from '../utils/documentBadges'
 
-function buildInitialFilters(lockedDirection) {
+function buildInitialFilters(lockedDirection, searchParams) {
   return {
-    search: '',
-    registrationNumber: '',
+    search: searchParams?.get('search') || '',
+    registrationNumber: searchParams?.get('registrationNumber') || '',
     dateFrom: '',
     dateTo: '',
-    documentType: '',
-    direction: lockedDirection || '',
-    status: '',
+    documentType: searchParams?.get('documentType') || '',
+    direction: lockedDirection || searchParams?.get('direction') || '',
+    status: searchParams?.get('status') || '',
     authorId: '',
     authorSearch: '',
     nomenclatureCode: '',
@@ -42,11 +42,14 @@ function buildInitialFilters(lockedDirection) {
 }
 
 export default function DocumentsListPage({ lockedDirection = '' }) {
-  const { hasPermission } = useAuth()
+  const { user, hasPermission } = useAuth()
+  const [searchParams, setSearchParams] = useSearchParams()
   const canCreate = hasPermission('Create')
   const canEdit = hasPermission('Edit')
-  const [filters, setFilters] = useState(() => buildInitialFilters(lockedDirection))
-  const [appliedFilters, setAppliedFilters] = useState(() => buildInitialFilters(lockedDirection))
+  const [filters, setFilters] = useState(() => buildInitialFilters(lockedDirection, searchParams))
+  const [appliedFilters, setAppliedFilters] = useState(() =>
+    buildInitialFilters(lockedDirection, searchParams)
+  )
   const [metadata, setMetadata] = useState({
     documentTypes: DOCUMENT_TYPES,
     directions: DOCUMENT_DIRECTIONS,
@@ -111,7 +114,8 @@ export default function DocumentsListPage({ lockedDirection = '' }) {
   }
 
   const handleResetFilters = () => {
-    const reset = buildInitialFilters(lockedDirection)
+    const reset = buildInitialFilters(lockedDirection, null)
+    setSearchParams({}, { replace: true })
     setLoading(true)
     setFilters(reset)
     setAppliedFilters(reset)
@@ -521,7 +525,7 @@ export default function DocumentsListPage({ lockedDirection = '' }) {
                             <Eye className="h-3.5 w-3.5" />
                             Bax
                           </Link>
-                          {canEdit && (
+                          {canEdit && doc.createdByUserId === user?.id && (
                             <Link
                               to={`/documents/${doc.id}/edit`}
                               title="Redaktə et"

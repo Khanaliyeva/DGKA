@@ -46,12 +46,16 @@ public class CreateDocumentRequest
 
     public int? AssignedToUserId { get; set; }
 
+    [MaxLength(50)]
+    public string? AssignedActionType { get; set; }
+
     public DateTime? DueDate { get; set; }
     public bool SecurityRestricted { get; set; }
 
     /// <summary>
     /// İxtiyari olaraq sənəd yaradılan anda çoxmərhələli razılıq/imza marşrutu təyin edilə bilər.
     /// </summary>
+    public string? WorkflowExecutionMode { get; set; }
     public List<CreateApprovalStepItem>? InitialWorkflowSteps { get; set; }
 }
 
@@ -100,12 +104,22 @@ public class UpdateDocumentRequest
 
     public int? AssignedToUserId { get; set; }
 
+    [MaxLength(50)]
+    public string? AssignedActionType { get; set; }
+
     public DateTime? DueDate { get; set; }
 
     public bool SecurityRestricted { get; set; }
 
     [MaxLength(500)]
     public string? ChangeNote { get; set; }
+
+    /// <summary>
+    /// Yalnız istifadəçi redaktə ekranında marşrutu dəyişdikdə true göndərilir.
+    /// </summary>
+    public bool UpdateWorkflowSteps { get; set; }
+    public string? WorkflowExecutionMode { get; set; }
+    public List<CreateApprovalStepItem>? WorkflowSteps { get; set; }
 }
 
 public class UpdateDocumentStatusRequest
@@ -171,6 +185,8 @@ public class DocumentDetailDto : DocumentListItemDto
     public string? Description { get; set; }
     public string Content { get; set; } = string.Empty;
     public string QrCodeValue { get; set; } = string.Empty;
+    public string? QrPdfToken { get; set; }
+    public string? QrPdfBaseUrl { get; set; }
     public string CreatedByUserEmail { get; set; } = string.Empty;
     public string CreatedByUserRole { get; set; } = string.Empty;
     public bool SecurityRestricted { get; set; }
@@ -179,6 +195,8 @@ public class DocumentDetailDto : DocumentListItemDto
     public string? ArchiveFolderCode { get; set; }
     public string? ArchiveReason { get; set; }
     public int? RetentionYears { get; set; }
+    public int? CurrentWorkflowStepId { get; set; }
+    public int WorkflowStepCount { get; set; }
     public IReadOnlyList<DocumentVersionDto> Versions { get; set; } = Array.Empty<DocumentVersionDto>();
     public IReadOnlyList<AuditLogDto> AuditLogs { get; set; } = Array.Empty<AuditLogDto>();
 }

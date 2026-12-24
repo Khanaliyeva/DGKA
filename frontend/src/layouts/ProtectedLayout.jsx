@@ -13,7 +13,6 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
-  Settings2,
   ShieldCheck,
   UserCircle2,
   X,
@@ -31,9 +30,8 @@ const NAV_ITEMS = [
   { to: '/documents/internal', label: 'Daxili sənədlər', icon: FileText, end: true, permission: 'Read' },
   { to: '/tasks', label: 'Tapşırıqlar və İcra', icon: ClipboardCheck, end: true, permission: 'Read' },
   { to: '/archive', label: 'Elektron Arxiv', icon: Archive, end: true, permission: 'Read' },
-  { to: '/audit-logs', label: 'Audit Jurnalı', icon: History, end: true, permission: 'Read' },
-  { to: '/departments', label: 'Struktur Bölmələri', icon: Building2, end: true, permission: 'Read' },
-  { to: '/admin', label: 'İdarəetmə və RBAC', icon: Settings2, end: true, permission: 'ManageUsers' },
+  { to: '/audit-logs', label: 'Audit və Təhlükəsizlik', icon: History, end: true, permission: 'Read' },
+  { to: '/departments', label: 'Struktur və Əməkdaşlar', icon: Building2, end: true, permission: 'Read' },
   { to: '/profile', label: 'İstifadəçi Profili', icon: UserCircle2, end: true, permission: null },
 ]
 
@@ -45,21 +43,22 @@ const ROLE_BADGE_STYLES = {
 }
 
 export default function ProtectedLayout() {
-  const { user, logout, hasPermission } = useAuth()
+  const { user, logout, isAdmin, hasPermission } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
   const [sidebarOpen, setSidebarOpen] = useState(false)
 
   const visibleNavItems = NAV_ITEMS.filter(
-    (item) => !item.permission || hasPermission(item.permission)
+    (item) => !item.permission || isAdmin || hasPermission(item.permission)
   )
 
   const activeNav =
     NAV_ITEMS.find((item) => location.pathname === item.to) ||
     (location.pathname.startsWith('/documents/') ? { label: 'Sənəd Kartı' } : null)
 
-  const roleBadgeClass =
-    ROLE_BADGE_STYLES[user?.role] || 'bg-slate-100 text-slate-700 border-slate-200'
+  const roleBadgeClass = isAdmin
+    ? ROLE_BADGE_STYLES.Admin
+    : ROLE_BADGE_STYLES[user?.role] || 'bg-slate-100 text-slate-700 border-slate-200'
 
   const handleLogout = () => {
     logout()

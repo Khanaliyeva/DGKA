@@ -46,6 +46,23 @@ public class NotificationService : INotificationService
         bool sendExternal = true,
         CancellationToken cancellationToken = default)
     {
+        var dedupeSince = DateTime.UtcNow.AddSeconds(-10);
+        var duplicateExists = await _db.Notifications
+            .AsNoTracking()
+            .AnyAsync(n =>
+                n.UserId == userId &&
+                n.DocumentId == documentId &&
+                n.Title == title &&
+                n.Message == message &&
+                !n.IsRead &&
+                n.CreatedAt >= dedupeSince,
+                cancellationToken);
+
+        if (duplicateExists)
+        {
+            return;
+        }
+
         var notification = new Notification
         {
             UserId = userId,

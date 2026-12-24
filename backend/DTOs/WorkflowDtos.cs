@@ -25,7 +25,7 @@ public class CreateApprovalStepItem
     public string StepTitle { get; set; } = string.Empty;
 
     /// <summary>
-    /// Razılıq (Approve), Rəy (Review), İmza (Sign).
+    /// Razılıq (Approve), Rəy (Review), İmza (Sign), Məlumatlandırma (Notify).
     /// </summary>
     [Required]
     [MaxLength(50)]
@@ -43,7 +43,7 @@ public class CreateApprovalStepItem
 public class ApprovalDecisionRequest
 {
     /// <summary>
-    /// Approve (Razılıq / Rəy / İmza) və ya Reject (Geri qaytar / İmtina).
+    /// Approve (Razılıq), Review (Rəy), Sign (İmza), Notify / Acknowledge (Məlumatlandırma) və ya Reject (Geri qaytar / İmtina).
     /// </summary>
     [Required]
     public string Decision { get; set; } = "Approve";
@@ -79,6 +79,58 @@ public class ApprovalDecisionRequest
     /// </summary>
     [MaxLength(20)]
     public string? VerificationCode { get; set; }
+}
+
+public class ForwardDocumentRequest
+{
+    [Range(1, int.MaxValue, ErrorMessage = "Yönləndiriləcək əməkdaş seçilməlidir.")]
+    public int TargetUserId { get; set; }
+
+    [Required(ErrorMessage = "Yönləndirmə qeydi / səbəbi daxil edilməlidir.")]
+    [MaxLength(1500)]
+    public string Note { get; set; } = string.Empty;
+}
+
+public class AddWorkflowStepRequest
+{
+    [Required(ErrorMessage = "Mərhələ adı daxil edilməlidir.")]
+    [MaxLength(150)]
+    public string StepTitle { get; set; } = string.Empty;
+
+    [Required(ErrorMessage = "Əməliyyat növü seçilməlidir.")]
+    [MaxLength(50)]
+    public string ActionType { get; set; } = "Razılıq";
+
+    [Range(1, int.MaxValue, ErrorMessage = "Məsul əməkdaş seçilməlidir.")]
+    public int ApproverUserId { get; set; }
+
+    /// <summary>
+    /// Əlavə edilmə mövqeyi: BeforeFinal (susmaya görə — Yekun məsul şəxsdən əvvəl), AfterActive (cari mərhələdən dərhal sonra) və ya End (ən sona).
+    /// </summary>
+    [MaxLength(30)]
+    public string? Position { get; set; }
+
+    /// <summary>
+    /// Köhnə uyğunluq sahəsi (Position verilmədikdə susmaya görə BeforeFinal istifadə olunur).
+    /// </summary>
+    public bool InsertAfterActive { get; set; } = true;
+
+    [MaxLength(1000)]
+    public string? Note { get; set; }
+}
+
+public class UpdateWorkflowStepRequest
+{
+    [Required(ErrorMessage = "Mərhələ adı daxil edilməlidir.")]
+    [MaxLength(150)]
+    public string StepTitle { get; set; } = string.Empty;
+
+    [Required(ErrorMessage = "Əməliyyat növü seçilməlidir.")]
+    [MaxLength(50)]
+    public string ActionType { get; set; } = "Razılıq";
+
+    [Range(1, int.MaxValue, ErrorMessage = "Məsul əməkdaş seçilməlidir.")]
+    public int ApproverUserId { get; set; }
 }
 
 public class ApprovalStepDto
